@@ -414,6 +414,8 @@
       }
       // 每次打开都是一次新的选择会话；复制历史使用独立 storage.local，不受影响。
       this._resetState()
+      // 上一次会话（或旧版本脚本）可能在本帧留下覆盖层，开新会话前先清干净。
+      this._purgeOverlayNodes()
       this._isActive = true
       this._isPaused = false
       try {
@@ -443,6 +445,15 @@
       if (document.body) document.body.style.cursor = ''
       this._notifyStateChange()
       console.log('ElementSelector 已停止')
+    },
+
+    /**
+     * 退出选择模式：先收掉本帧，再通知其他 frame 一起收。
+     * 广播（background / webNavigation 枚举 frame）失败时，本帧也不会留下残留。
+     */
+    _stopAll() {
+      this.stop()
+      this._broadcastCommand('STOP')
     },
 
     /**
@@ -502,7 +513,7 @@
         zIndex: '2147483646',
         transition: 'all 0.1s ease',
         display: 'none'
-      })
+      }, { 'data-pinpoint-hover-overlay': 'true' })
       this._container.appendChild(this._hoverOverlay)
 
       // 创建浮动面板
@@ -975,7 +986,7 @@
       appendButton(pauseBtn)
 
       // 关闭按钮
-      const closeBtn = this._createIconButton('close', PinpointI18n.t('关闭'), () => self._broadcastCommand('STOP'))
+      const closeBtn = this._createIconButton('close', PinpointI18n.t('关闭'), () => self._stopAll())
       appendButton(closeBtn)
 
       // 更新选择信息
@@ -1019,10 +1030,28 @@
         this._container.remove()
         this._container = null
       }
-      this._hoverOverlay = null
-      this._selectedOverlays = []
+      // 覆盖层不一定在容器里：目标元素在 dialog 里时，覆盖层被挂进 dialog（顶层渲染）。
+      // 只删容器带不走它们，必须单独清理，否则退出后边框/标签会永远留在页面上。
+      this._purgeOverlayNodes()
       this._panel = null
       this._historyOverlay = null
+    },
+
+    /**
+     * 清掉本帧所有覆盖层节点及其引用，不依赖它们挂在哪个父节点下。
+     */
+    _purgeOverlayNodes() {
+      const detach = (node) => {
+        if (node && node.parentNode) node.parentNode.removeChild(node)
+      }
+      detach(this._hoverOverlay)
+      this._selectedOverlays.forEach(detach)
+      // 兜底：上一版脚本留下的、或者引用已经丢失的覆盖层同样按属性清掉。
+      document
+        .querySelectorAll('[data-element-selector-overlay], [data-pinpoint-hover-overlay]')
+        .forEach(node => node.remove())
+      this._hoverOverlay = null
+      this._selectedOverlays = []
     },
 
     _bindEvents() {
@@ -1098,7 +1127,7 @@
         }
         // ESC 关闭选择模式
         if (e.key === 'Escape' && self._isActive) {
-          self._broadcastCommand('STOP')
+          self._stopAll()
         }
       }
 
@@ -1186,8 +1215,8 @@
     _updateSelectedOverlays() {
       const self = this
 
-      // 移除旧的遮罩
-      this._selectedOverlays.forEach(overlay => overlay.remove())
+      // 移除旧的遮罩。覆盖层可能被挂进 dialog，不在容器里，所以按属性整帧清一遍。
+      document.querySelectorAll('[data-element-selector-overlay]').forEach(node => node.remove())
       this._selectedOverlays = []
 
       // 颜色数组
@@ -1250,11 +1279,13 @@
           fontWeight: 'bold',
           borderLeft: '1px solid rgba(255,255,255,0.3)'
         }, { textContent: '✕' })
-        closeBtn.onclick = ((elementId) => (event) => {
+        closeBtn.onclick = ((elementId, overlayEl) => (event) => {
           event.stopPropagation()
           event.preventDefault()
+          // 先移除自己所在的覆盖层：选择状态里已经没有这个元素时（插件退出后残留的标签）也能关掉。
+          if (overlayEl && overlayEl.parentNode) overlayEl.parentNode.removeChild(overlayEl)
           self._removeElement(elementId)
-        })(el.id)  // 传递 ID 而不是索引
+        })(el.id, overlay)  // 传递 ID 而不是索引
         labelContainer.appendChild(closeBtn)
 
         overlay.appendChild(labelContainer)

@@ -177,9 +177,13 @@
       }
       info.block = block
       bindBlock(block, info)
-      canvas.appendChild(block)
       elements.push(info)
     })
+
+    // 渲染层级与编号解耦：按面积降序垫底——大块在下、小块浮上层。
+    // 视觉重叠时小块永远可点可拖（编号仍按 DOM 抓取序，刷新重开保持一致）。
+    const byArea = elements.slice().sort((a, b) => (b.rect.w * b.rect.h) - (a.rect.w * a.rect.h))
+    for (const e of byArea) canvas.appendChild(e.block)
 
     history = []
     cursor = -1

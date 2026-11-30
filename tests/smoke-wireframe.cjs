@@ -11,11 +11,15 @@ h1{margin:0;padding:20px;background:#eee;font-size:24px}
 p{padding:12px;margin:0}
 button{margin:12px;padding:8px 16px}
 .spacer{height:400px}
+.overlap-big{position:absolute;left:0;top:620px;width:400px;height:80px;padding:10px}
+.overlap-small{position:absolute;left:200px;top:640px;padding:8px 14px;margin:0}
 </style></head><body>
 <h1>Smoke Test Page</h1>
 <p>First paragraph with some text content here.</p>
 <button><span>Click me</span></button>
 <div class="spacer"></div>
+<div class="overlap-big">DOM 靠后的大容器，视觉覆盖小按钮</div>
+<button class="overlap-small">重叠小按钮</button>
 <p>Second paragraph near the bottom.</p>
 </body></html>`
 
@@ -110,30 +114,38 @@ async function main() {
 
   // 3. 抓取结果
   const blockCount = await evalIn(page, 'document.querySelectorAll(".block").length')
-  check('线框块抓取数量（预期 4：h1/p/button/p2）', blockCount === 4, 'got ' + blockCount)
+  check('线框块抓取数量（预期 6：h1/p/button/overlap div/overlap button/p2）', blockCount === 6, 'got ' + blockCount)
   const countText = await evalIn(page, 'document.getElementById("block-count").textContent')
-  check('画布头计数文案', /4/.test(String(countText)), countText)
+  check('画布头计数文案', /6/.test(String(countText)), countText)
   const histEmpty = await evalIn(page, 'document.querySelector("#history-list li").textContent')
   check('空历史占位文案', histEmpty.includes('还没有操作') || /No changes/i.test(histEmpty), histEmpty)
-  const chipText = await evalIn(page, 'document.querySelector(".tag-chip").textContent')
+  const chipText = await evalIn(page, 'document.querySelector(".block.tag-h1 .tag-chip").textContent')
   check('编号 chip（#1 h1）', /^#1 h1/.test(chipText), chipText)
   // 编号 chip 默认隐藏，「编号」按钮切换显示
-  const chipHidden = await evalIn(page, 'document.querySelector(".tag-chip").offsetParent === null')
+  const chipHidden = await evalIn(page, 'document.querySelector(".block.tag-h1 .tag-chip").offsetParent === null')
   check('编号 chip 默认隐藏', chipHidden === true)
   await evalIn(page, 'document.getElementById("btn-chips").click()')
   await sleep(150)
-  const chipShown = await evalIn(page, 'document.querySelector(".tag-chip").offsetParent !== null && document.getElementById("btn-chips").classList.contains("on")')
+  const chipShown = await evalIn(page, 'document.querySelector(".block.tag-h1 .tag-chip").offsetParent !== null && document.getElementById("btn-chips").classList.contains("on")')
   check('「编号」按钮点开：chip 显示且按钮高亮', chipShown === true)
   await evalIn(page, 'document.getElementById("btn-chips").click()')
   await sleep(150)
   // UI 库标准结构 <button><span>文字</span></button>：button 块必须显示内层文字（防回归：曾有整体丢字 bug）
-  const btnText = await evalIn(page, `(()=>{const blocks=Array.from(document.querySelectorAll(".block"));const btn=blocks.find(b=>b.classList.contains("tag-button"));const chip=btn.querySelector(".tag-chip");return btn.textContent.replace(chip.textContent,"").trim()})()`)
+  const btnText = await evalIn(page, `(()=>{const blocks=Array.from(document.querySelectorAll(".block"));const btn=blocks.find(b=>b.classList.contains("tag-button") && b.textContent.includes("Click me"));const chip=btn.querySelector(".tag-chip");return btn.textContent.replace(chip.textContent,"").trim()})()`)
   check('button 内层 span 文字上块（"Click me"）', btnText === 'Click me', JSON.stringify(btnText))
+  // 视觉重叠（DOM 靠后的大容器 vs 小按钮）：小块必须浮在上层可点可拖（防回归：曾按 DOM 序渲染导致大块盖小块）
+  const overlapHit = await evalIn(page, `(()=>{
+    const small = Array.from(document.querySelectorAll(".block.tag-button")).find(b => b.textContent.includes("重叠小按钮"))
+    const r = small.getBoundingClientRect()
+    const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
+    return hit === small
+  })()`)
+  check('重叠区域：小按钮块在大容器块之上可点', overlapHit === true)
   const probeDoc = await evalIn(page, '!!document.getElementById("probe").contentDocument.body.querySelector("h1")')
   check('srcdoc 快照 iframe 渲染出原页面', probeDoc === true)
 
   // 4. 模拟拖拽第一个块（中心按住 → 移动 80px → 抬起）
-  const b1 = await evalIn(page, '(()=>{const b=document.querySelector(".block");const r=b.getBoundingClientRect();return {x:r.x+r.width/2, y:r.y+r.height/2, left:parseFloat(b.style.left), top:parseFloat(b.style.top)}})()')
+  const b1 = await evalIn(page, '(()=>{const b=document.querySelector(".block.tag-h1");const r=b.getBoundingClientRect();return {x:r.x+r.width/2, y:r.y+r.height/2, left:parseFloat(b.style.left), top:parseFloat(b.style.top)}})()')
   const mouse = async (type, x, y, buttons) => page.send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mousePressed' || type === 'mouseReleased' ? 'left' : 'none', buttons: buttons || 0, clickCount: type.includes('Pressed') || type.includes('Released') ? 1 : 0 })
   await mouse('mouseMoved', b1.x, b1.y, 0)
   await mouse('mousePressed', b1.x, b1.y, 1)
@@ -143,7 +155,7 @@ async function main() {
   }
   await mouse('mouseReleased', b1.x + 80, b1.y + 80, 0)
   await sleep(300)
-  const b1After = await evalIn(page, '(()=>{const b=document.querySelector(".block");return {left:parseFloat(b.style.left), top:parseFloat(b.style.top)}})()')
+  const b1After = await evalIn(page, '(()=>{const b=document.querySelector(".block.tag-h1");return {left:parseFloat(b.style.left), top:parseFloat(b.style.top)}})()')
   check('拖拽 80px 吸附后位置（x/y 各 +80）', b1After.left === b1.left + 80 && b1After.top === b1.top + 80, JSON.stringify(b1After))
   const histCount = await evalIn(page, 'document.querySelectorAll("#history-list li:not(.muted)").length')
   check('历史列表新增 1 条真实记录', histCount === 1, 'got ' + histCount)
@@ -155,17 +167,17 @@ async function main() {
   // 5. 撤销 → h1 回原位；再重做 → h1 回 (+80,+80)
   await evalIn(page, 'document.getElementById("btn-undo").click()')
   await sleep(150)
-  const b1Undo = await evalIn(page, 'parseFloat(document.querySelector(".block").style.left)')
+  const b1Undo = await evalIn(page, 'parseFloat(document.querySelector(".block.tag-h1").style.left)')
   check('撤销后 h1 回到初始位置', b1Undo === b1.left, 'left=' + b1Undo)
   await evalIn(page, 'document.getElementById("btn-redo").click()')
   await sleep(150)
-  const b1Redo = await evalIn(page, 'parseFloat(document.querySelector(".block").style.left)')
+  const b1Redo = await evalIn(page, 'parseFloat(document.querySelector(".block.tag-h1").style.left)')
   check('重做后 h1 回到拖动后位置', b1Redo === b1After.left, 'left=' + b1Redo)
 
   // 6. 撤销 h1 移动后再改尺寸（避免移动后的 h1 以 z-index:10 挡住 p 的右下角）
   await evalIn(page, 'document.getElementById("btn-undo").click()')
   await sleep(150)
-  const b2 = await evalIn(page, '(()=>{const b=document.querySelectorAll(".block")[1];const r=b.getBoundingClientRect();return {x:r.right-2, y:r.bottom-2, w:parseFloat(b.style.width), h:parseFloat(b.style.height)}})()')
+  const b2 = await evalIn(page, '(()=>{const b=document.querySelector(".block.tag-p");const r=b.getBoundingClientRect();return {x:r.right-2, y:r.bottom-2, w:parseFloat(b.style.width), h:parseFloat(b.style.height)}})()')
   const hitEl = await evalIn(page, 'document.elementFromPoint(' + b2.x + ', ' + b2.y + ')?.className || "none"')
   check('resize 起点 hit-test 命中 p 块', String(hitEl).includes('block'), hitEl)
   await mouse('mouseMoved', b2.x, b2.y, 0)
@@ -176,7 +188,7 @@ async function main() {
   }
   await mouse('mouseReleased', b2.x + 40, b2.y + 24, 0)
   await sleep(300)
-  const b2After = await evalIn(page, '(()=>{const b=document.querySelectorAll(".block")[1];return {w:parseFloat(b.style.width), h:parseFloat(b.style.height)}})()')
+  const b2After = await evalIn(page, '(()=>{const b=document.querySelector(".block.tag-p");return {w:parseFloat(b.style.width), h:parseFloat(b.style.height)}})()')
   const expectW = 500 + 40 + (8 - (500 + 40) % 8) % 8  // snap(540) = 544
   const expectH = 42 + 24 - ((42 + 24) % 8)            // snap(66) = 64
   check('边缘改尺寸（吸附后 w+44, h+22）', b2After.w === expectW && b2After.h === expectH, JSON.stringify(b2After))
@@ -190,9 +202,9 @@ async function main() {
   // 7. 撤销 resize → 尺寸恢复、h1 保持已撤销状态
   await evalIn(page, 'document.getElementById("btn-undo").click()')
   await sleep(200)
-  const b2Undo = await evalIn(page, '(()=>{const b=document.querySelectorAll(".block")[1];return {w:parseFloat(b.style.width), h:parseFloat(b.style.height)}})()')
+  const b2Undo = await evalIn(page, '(()=>{const b=document.querySelector(".block.tag-p");return {w:parseFloat(b.style.width), h:parseFloat(b.style.height)}})()')
   check('撤销后尺寸恢复', b2Undo.w === b2.w && b2Undo.h === b2.h, JSON.stringify(b2Undo))
-  const b1Still = await evalIn(page, 'parseFloat(document.querySelector(".block").style.left)')
+  const b1Still = await evalIn(page, 'parseFloat(document.querySelector(".block.tag-h1").style.left)')
   check('撤销 resize 不影响 h1 的状态', b1Still === b1.left, 'left=' + b1Still)
 
   // 8. 时间跳转：点击历史条目 1（resize 步）跳回该状态，再 undo 回初始
@@ -200,13 +212,13 @@ async function main() {
   if (liCount >= 1) {
     await evalIn(page, 'document.getElementById("btn-undo").click()')
     await sleep(200)
-    const b2Undo2 = await evalIn(page, 'parseFloat(document.querySelectorAll(".block")[1].style.width)')
+    const b2Undo2 = await evalIn(page, 'parseFloat(document.querySelector(".block.tag-p").style.width)')
     check('撤销后 p 恢复初始宽', b2Undo2 === 500, 'w=' + b2Undo2)
     await evalIn(page, 'document.querySelector("#history-list li").click()')
     await sleep(200)
-    const b2Jump = await evalIn(page, '(()=>{const b=document.querySelectorAll(".block")[1];return {w:parseFloat(b.style.width), h:parseFloat(b.style.height)}})()')
+    const b2Jump = await evalIn(page, '(()=>{const b=document.querySelector(".block.tag-p");return {w:parseFloat(b.style.width), h:parseFloat(b.style.height)}})()')
     check('点击历史条目跳转：p 尺寸恢复为改后值', b2Jump.w === expectW && b2Jump.h === expectH, JSON.stringify(b2Jump))
-    const h1Jump = await evalIn(page, 'parseFloat(document.querySelector(".block").style.left)')
+    const h1Jump = await evalIn(page, 'parseFloat(document.querySelector(".block.tag-h1").style.left)')
     check('跳转后 h1 保持初始位置（移动已被截断出历史）', h1Jump === b1.left, 'left=' + h1Jump)
   }
 

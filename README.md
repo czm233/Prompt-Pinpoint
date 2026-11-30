@@ -17,6 +17,8 @@
 
 自动化检查：`node --test tests/*.test.cjs`。
 
+无头冒烟（需另起本地服务与无头 Chrome，详见各脚本头部注释）：`python3 -m http.server 9340 --bind 127.0.0.1`（在 `extension` 目录）+ 无头 Chrome 带 `--remote-debugging-port`，然后运行 `node tests/smoke-wireframe.cjs <ws-url>`（编辑器交互）、`node tests/smoke-intent.cjs <ws-url>`（意图包端到端）、`node tests/smoke-real.cjs <ws-url> [真实页面URL]`（真实页面抓取）。
+
 # 例子
 <img width="976" height="849" alt="image" src="https://github.com/user-attachments/assets/9965e7df-f44f-467e-a923-0fee7750361f" />
 

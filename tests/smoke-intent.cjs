@@ -123,10 +123,11 @@ async function main() {
   const mouse = async (type, x, y, buttons) => page.send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mousePressed' || type === 'mouseReleased' ? 'left' : 'none', buttons: buttons || 0, clickCount: type.includes('Pressed') || type.includes('Released') ? 1 : 0 })
 
   // 三个块拖到同一左边界（x=80）：p(2) +80（0→80）、button(3) +64（snap 初值 16→80）、h1(1) +80（0→80）；y 均 +80
+  // 渲染层按面积降序，button（面积最小）排最后：querySelectorAll [0]=h1 [1]=p [2]=p2 [3]=button
   // 预期聚类：1 组 [2,3,1]，avgDx=75 avgDy=80，alignedLeft=80
-  await dragBlock(page, mouse, 1, 80, 80)
-  await dragBlock(page, mouse, 2, 64, 80)
-  await dragBlock(page, mouse, 0, 80, 80)
+  await dragBlock(page, mouse, 1, 80, 80)   // [1] = p (#2)
+  await dragBlock(page, mouse, 3, 64, 80)   // [3] = button (#3)
+  await dragBlock(page, mouse, 0, 80, 80)   // [0] = h1 (#1)
   const hist = await evalIn(page, 'document.querySelectorAll("#history-list li:not(.muted)").length')
   check('三块拖动入历史 3 条', hist === 3, 'got ' + hist)
   const intentText = await evalIn(page, 'document.getElementById("intent-box").value')

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Prompt-Pinpoint",
-  "version": "1.2.77",
+  "version": "1.2.78",
   "description": "Select page elements and copy visible-page screenshots.",
   "permissions": [
     "activeTab",

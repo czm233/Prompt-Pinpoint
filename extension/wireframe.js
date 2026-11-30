@@ -80,27 +80,40 @@
     return text.trim()
   }
 
-  function isLeafVisual(el) {
+  function sizeOk(el) {
     const r = el.getBoundingClientRect()
-    if (r.width < 10 || r.height < 8) return false
-    if (!visible(el)) return false
-    const tag = el.tagName.toLowerCase()
-    if (['img', 'input', 'button', 'textarea', 'select'].includes(tag)) return true
-    return !!directText(el)
+    return r.width >= 10 && r.height >= 8
   }
 
+  // 控件/媒体类：整体一个叶子块，不深入（内部结构对意图表达无意义）
+  const CONTROL_TAGS = ['img', 'input', 'button', 'textarea', 'select']
+  const isControl = (el) => CONTROL_TAGS.includes(el.tagName.toLowerCase())
+
+  // 深度优先抓取。容器不再因"带零散直接文本"而提前折叠成叶子——
+  // 真实组件库卡片（<div>零散文字<h3>…</h3><button>…</button><img/></div>）会因此把
+  // 内部按钮/图片全部吞进一个大块。新规则：控件直接成块，其余容器一律深入；
+  // 子树一个块都没产出、容器自身又有直接文本时，容器整体兜底成块（散文本不丢）。
   function collect(el, out, depth) {
+    let produced = false
     for (const child of el.children) {
       const tag = child.tagName.toUpperCase()
       if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') continue
-      if (isLeafVisual(child)) {
-        out.push({ el: child, depth })
-        if (out.length >= MAX_BLOCKS) return
+      if (isControl(child)) {
+        if (sizeOk(child) && visible(child)) {
+          out.push({ el: child, depth })
+          produced = true
+          if (out.length >= MAX_BLOCKS) return true
+        }
         continue
       }
-      collect(child, out, depth + 1)
-      if (out.length >= MAX_BLOCKS) return
+      if (collect(child, out, depth + 1)) produced = true
+      if (out.length >= MAX_BLOCKS) return true
     }
+    if (!produced && directText(el) && sizeOk(el) && visible(el)) {
+      out.push({ el, depth })
+      produced = true
+    }
+    return produced
   }
 
   function roughSelector(el) {

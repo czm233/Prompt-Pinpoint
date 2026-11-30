@@ -14,7 +14,7 @@ button{margin:12px;padding:8px 16px}
 </style></head><body>
 <h1>Smoke Test Page</h1>
 <p>First paragraph with some text content here.</p>
-<button>Click me</button>
+<button><span>Click me</span></button>
 <div class="spacer"></div>
 <p>Second paragraph near the bottom.</p>
 </body></html>`
@@ -102,6 +102,8 @@ async function main() {
   const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true })
   const page = { send: (m, p = {}) => browser.send(m, p, sessionId) }
   await page.send('Page.enable')
+  await page.send('Network.enable')
+  await page.send('Network.setCacheDisabled', { cacheDisabled: true })  // 改 wireframe.js 后重跑必须禁缓存（http.server 无 Cache-Control，Chrome 启发式缓存会拿旧 JS）
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: CHROME_MOCK })
   await page.send('Page.navigate', { url: PAGE_URL })
   await sleep(2000)  // 等待 srcdoc load + capture()
@@ -115,6 +117,9 @@ async function main() {
   check('空历史占位文案', histEmpty.includes('还没有操作') || /No changes/i.test(histEmpty), histEmpty)
   const chipText = await evalIn(page, 'document.querySelector(".tag-chip").textContent')
   check('编号 chip（#1 h1）', /^#1 h1/.test(chipText), chipText)
+  // UI 库标准结构 <button><span>文字</span></button>：button 块必须显示内层文字（防回归：曾有整体丢字 bug）
+  const btnText = await evalIn(page, `(()=>{const blocks=Array.from(document.querySelectorAll(".block"));const btn=blocks.find(b=>b.classList.contains("tag-button"));const chip=btn.querySelector(".tag-chip");return btn.textContent.replace(chip.textContent,"").trim()})()`)
+  check('button 内层 span 文字上块（"Click me"）', btnText === 'Click me', JSON.stringify(btnText))
   const probeDoc = await evalIn(page, '!!document.getElementById("probe").contentDocument.body.querySelector("h1")')
   check('srcdoc 快照 iframe 渲染出原页面', probeDoc === true)
 

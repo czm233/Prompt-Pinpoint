@@ -123,6 +123,20 @@
     return 'body' + (parts.length ? ' > ' + parts.join(' > ') : '')
   }
 
+  // 块上/意图包里显示的文字：直接文本优先。
+  // 控件类标签（button/textarea/select/summary/label）的文字常包在内层 span
+  //（Element-Plus 等组件库的标准结构：<button><span>文字</span></button>），
+  // 直接文本为空时退化取内部完整文本，否则线框块上会整体丢字。
+  function displayText(el) {
+    const direct = directText(el)
+    if (direct) return direct
+    const tag = el.tagName.toLowerCase()
+    if (['button', 'textarea', 'select', 'summary', 'label'].includes(tag)) {
+      return (el.textContent || '').trim()
+    }
+    return ''
+  }
+
   function capture() {
     const doc = probe.contentDocument
     const found = []
@@ -143,7 +157,7 @@
       block.style.top = snap(r.y) + 'px'
       block.style.width = r.width + 'px'
       block.style.height = r.height + 'px'
-      const text = directText(item.el) || item.el.value || item.el.getAttribute('placeholder') ||
+      const text = displayText(item.el) || item.el.value || item.el.getAttribute('placeholder') ||
         (tag === 'img' ? item.el.getAttribute('alt') || '🖼' : '')
       block.textContent = text.slice(0, 40) || '　'
       block.style.fontSize = Math.max(10, Math.min(15, r.height * 0.38)) + 'px'
@@ -155,7 +169,7 @@
       const info = {
         id: i + 1,
         tag,
-        text: (directText(item.el) || item.el.value || item.el.getAttribute('placeholder') || '').trim().slice(0, 40),
+        text: (displayText(item.el) || item.el.value || item.el.getAttribute('placeholder') || '').trim().slice(0, 40),
         rect: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) },
         depth: item.depth,
         selector: roughSelector(item.el)

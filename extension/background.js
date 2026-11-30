@@ -27,6 +27,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     sendResponse({ success: true })
     return true
   }
+  if (message.type === 'GET_WIREFRAME_SNAPSHOT') {
+    getWireframeSnapshot(message.srcTabId).then(sendResponse)
+    return true
+  }
+  if (message.type === 'CAPTURE_WIREFRAME_AFTER' && sender.tab) {
+    chrome.tabs.captureVisibleTab(sender.tab.windowId, { format: 'png' })
+      .then((dataUrl) => sendResponse({ dataUrl }))
+      .catch((error) => sendResponse({ error: error.message }))
+    return true
+  }
   return false
 })
 
@@ -89,11 +99,16 @@ chrome.commands.onCommand.addListener(async (command) => {
   }
 })
 
-// 扩展图标右键菜单保留为无需自定义快捷键的截图入口。
+// 扩展图标右键菜单：整页调整（IntentMark 线框编辑）+ 无需自定义快捷键的截图入口。
 chrome.runtime.onInstalled.addListener(async () => {
   await PinpointI18n.ready
   refreshScreenshotShortcuts().catch(() => {})
   chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: 'open-wireframe',
+      title: PinpointI18n.t('整页调整'),
+      contexts: ['action']
+    })
     chrome.contextMenus.create({
       id: 'capture-screenshot',
       title: PinpointI18n.t('截图并复制'),
@@ -117,7 +132,62 @@ chrome.permissions.onAdded.addListener(() => refreshScreenshotShortcuts().catch(
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === 'capture-screenshot' && tab) captureScreenshot(tab)
+  if (info.menuItemId === 'open-wireframe' && tab) openWireframe(tab).catch(() => {})
 })
+
+/* ---------- 整页调整（IntentMark）：快照 → 新标签页线框编辑 ---------- */
+
+const wireframeSnapshots = new Map() // srcTabId -> snapshot（内存副本，SW 休眠后靠 storage.session）
+const wireframeTabs = new Map()      // wireframeTabId -> srcTabId（wireframe 标签页关闭时清理快照）
+
+async function openWireframe(tab) {
+  if (!tab || !tab.id) return
+  await PinpointI18n.ready
+  let snapshot
+  try {
+    const [result] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => ({
+        html: document.documentElement.outerHTML,
+        url: location.href,
+        title: document.title,
+        viewport: { w: innerWidth, h: innerHeight, scrollX: scrollX, scrollY: scrollY }
+      })
+    })
+    snapshot = result && result.result
+  } catch (error) {
+    flashErrorBadge(tab.id)
+    return
+  }
+  if (!snapshot || !snapshot.html) {
+    flashErrorBadge(tab.id)
+    return
+  }
+  // before 截图必须在新标签页打开前截（此刻原页面仍在最前）。
+  snapshot.beforeShot = null
+  try { snapshot.beforeShot = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }) } catch {}
+  snapshot.capturedAt = new Date().toISOString()
+
+  wireframeSnapshots.set(tab.id, snapshot)
+  try {
+    await chrome.storage.session.set({ [`wireframe:${tab.id}`]: snapshot })
+  } catch (error) {
+    // 超过 session 配额（约 10MB）的巨型页面仅内存持有；SW 一旦休眠快照即失效，页面会提示重开。
+  }
+  const created = await chrome.tabs.create({ url: chrome.runtime.getURL(`wireframe.html?src=${tab.id}`) })
+  if (created && created.id) wireframeTabs.set(created.id, tab.id)
+}
+
+async function getWireframeSnapshot(srcTabId) {
+  const fromMemory = wireframeSnapshots.get(srcTabId)
+  if (fromMemory) return fromMemory
+  try {
+    const result = await chrome.storage.session.get(`wireframe:${srcTabId}`)
+    return result[`wireframe:${srcTabId}`] || null
+  } catch (error) {
+    return null
+  }
+}
 
 let screenshotBusy = false
 let lastScreenshotAt = 0
@@ -320,6 +390,15 @@ async function ensureContentScriptInjected(tabId) {
 chrome.tabs.onRemoved.addListener((tabId) => {
   tabStates.delete(tabId)
   chrome.storage.local.remove([`active_${tabId}`, `count_${tabId}`])
+  // 整页调整标签页关闭：该源页面没有其他线框标签页时，清掉快照（session 配额有限）。
+  const srcTabId = wireframeTabs.get(tabId)
+  if (srcTabId !== undefined) {
+    wireframeTabs.delete(tabId)
+    if (![...wireframeTabs.values()].includes(srcTabId)) {
+      wireframeSnapshots.delete(srcTabId)
+      chrome.storage.session.remove(`wireframe:${srcTabId}`).catch(() => {})
+    }
+  }
 })
 
 // 标签页更新时清理状态（导航到新页面）
@@ -353,6 +432,7 @@ chrome.webNavigation.onCommitted.addListener((details) => {
 })
 
 async function updateLanguage() {
+  await chrome.contextMenus.update('open-wireframe', { title: PinpointI18n.t('整页调整') }).catch(() => {})
   await chrome.contextMenus.update('capture-screenshot', { title: PinpointI18n.t('截图并复制') }).catch(() => {})
   await chrome.action.setTitle({ title: PinpointI18n.t('🎯 Prompt-Pinpoint（点击启动/停止）') })
 }

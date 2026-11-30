@@ -114,3 +114,138 @@ test('changesToText renders readable lines', () => {
   assert.match(text, /#id9宽 100 → 160/)
   assert.equal(core.changesToText({ moveGroups: [], resizes: [] }), '')
 })
+
+/* ---------- background.js：整页调整菜单与数据通道 ---------- */
+const vm = require('node:vm')
+const fs = require('node:fs')
+
+function setupBackground() {
+  const listeners = []
+  const menuCreated = []
+  const sessionStore = new Map()
+  const calls = { captures: [], created: [], removedSession: [] }
+  let menuClickHandler = null
+  let tabsRemovedHandler = null
+  const chrome = {
+    permissions: { onAdded: { addListener() {} } },
+    storage: {
+      onChanged: { addListener() {} },
+      session: {
+        set: async (obj) => { for (const [k, v] of Object.entries(obj)) sessionStore.set(k, v) },
+        remove: async (k) => { calls.removedSession.push(k); sessionStore.delete(k) },
+        get: async (k) => (sessionStore.has(k) ? { [k]: sessionStore.get(k) } : {})
+      },
+      local: { set: async (o) => { for (const [k, v] of Object.entries(o)) sessionStore.set(k, v) }, remove: async () => {} }
+    },
+    runtime: {
+      onMessage: { addListener(fn) { listeners.push(fn) } },
+      onInstalled: { addListener(fn) { installHandler = fn } },
+      getURL: path => `chrome-extension://test/${path}`,
+      getManifest: () => ({ action: { default_title: 'Selector' } })
+    },
+    action: { onClicked: { addListener() {} }, setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {}, setTitle: async () => {} },
+    commands: { onCommand: { addListener() {} } },
+    contextMenus: {
+      onClicked: { addListener(fn) { menuClickHandler = fn } },
+      create: (opts) => { menuCreated.push(opts) },
+      removeAll: (cb) => { cb() },
+      update: async () => {}
+    },
+    webNavigation: { onCommitted: { addListener() {} }, getAllFrames: async () => [] },
+    tabs: {
+      onRemoved: { addListener(fn) { tabsRemovedHandler = fn } },
+      onUpdated: { addListener() {} },
+      sendMessage: async () => ({}),
+      query: async () => [],
+      captureVisibleTab: async (windowId, options) => {
+        calls.captures.push(windowId)
+        assert.equal(options.format, 'png')
+        return 'data:image/png;base64,wire'
+      },
+      create: async (opts) => { calls.created.push(opts.url); return { id: 99 } }
+    },
+    scripting: {
+      executeScript: async (args) => {
+        if (args.files) return []
+        if (args.func && String(args.func).includes('outerHTML')) {
+          return [{ result: { html: '<html><head></head><body><button>hi</button></body></html>', url: 'https://example.com/', title: 'Example', viewport: { w: 1440, h: 900, scrollX: 0, scrollY: 0 } } }]
+        }
+        return [{ result: true }]
+      }
+    },
+    windows: { create: async () => ({ id: 8 }), remove: async () => {} }
+  }
+  let installHandler = null
+  const context = vm.createContext({
+    importScripts() {},
+    PinpointI18n: { t: (key, values = {}) => key.replace(/\{(\w+)\}/g, (_, name) => values[name] ?? ''), ready: Promise.resolve(), onChange() {} },
+    chrome, console: { log() {} }, setTimeout: () => 1, clearTimeout() {}
+  })
+  vm.runInContext(fs.readFileSync(require.resolve('../extension/background.js'), 'utf8'), context)
+  // dispatch: 依注册顺序调用 listeners，第一个 return true 的接管 sendResponse
+  const dispatch = (message, sender) => new Promise((resolve) => {
+    for (const fn of listeners) {
+      let responded = false
+      const took = fn(message, sender, (value) => { responded = true; resolve(value) })
+      if (took) { if (!responded) setTimeout(resolve, 50); break }
+    }
+  })
+  return {
+    chrome, calls, menuCreated, sessionStore, install: () => installHandler(),
+    clickMenu: async (id, tab) => {
+      menuClickHandler({ menuItemId: id }, tab)      // handler 同步返回；openWireframe 在后台异步执行
+      await new Promise(resolve => setTimeout(resolve, 25))
+    },
+    closeTab: (tabId) => tabsRemovedHandler(tabId),
+    getSnapshot: (srcTabId) => dispatch({ type: 'GET_WIREFRAME_SNAPSHOT', srcTabId }),
+    captureAfter: () => dispatch({ type: 'CAPTURE_WIREFRAME_AFTER' }, { tab: { id: 99, windowId: 7 } })
+  }
+}
+
+test('install creates the adjust-menu above the capture menu', async () => {
+  const bg = setupBackground()
+  await bg.install()
+  assert.deepEqual(bg.menuCreated.map(m => m.id), ['open-wireframe', 'capture-screenshot'])
+  assert.equal(bg.menuCreated[0].title, '整页调整')
+  assert.equal(bg.menuCreated[0].contexts[0], 'action')
+})
+
+test('open-wireframe snapshots, captures before-shot, stores and opens the editor tab', async () => {
+  const bg = setupBackground()
+  await bg.install()
+  await bg.clickMenu('open-wireframe', { id: 5, windowId: 7 })
+  assert.deepEqual(bg.calls.captures, [7])            // before 截图用原页面窗口
+  assert.equal(bg.sessionStore.get('wireframe:5').html.includes('<button>hi</button>'), true)
+  assert.equal(bg.sessionStore.get('wireframe:5').beforeShot, 'data:image/png;base64,wire')
+  assert.deepEqual(bg.calls.created, ['chrome-extension://test/wireframe.html?src=5'])
+})
+
+test('snapshot is served from memory and from session after SW restart', async () => {
+  const bg = setupBackground()
+  await bg.install()
+  await bg.clickMenu('open-wireframe', { id: 5, windowId: 7 })
+  const fromMemory = await bg.getSnapshot(5)
+  assert.equal(fromMemory.url, 'https://example.com/')
+  // 模拟 SW 休眠重启：清空内存（重新加载脚本会重置 Map），改从 session 读取
+  const bg2 = setupBackground()
+  bg2.sessionStore.set('wireframe:5', bg.sessionStore.get('wireframe:5'))
+  const fromSession = await bg2.getSnapshot(5)
+  assert.equal(fromSession.viewport.w, 1440)
+  assert.equal(await bg2.getSnapshot(404), null)
+})
+
+test('after-capture message screenshots the wireframe tab window', async () => {
+  const bg = setupBackground()
+  await bg.install()
+  const resp = await bg.captureAfter()
+  assert.equal(resp.dataUrl, 'data:image/png;base64,wire')
+})
+
+test('closing the wireframe tab frees the session snapshot', async () => {
+  const bg = setupBackground()
+  await bg.install()
+  await bg.clickMenu('open-wireframe', { id: 5, windowId: 7 })
+  bg.closeTab(99)                                     // wireframe 标签页关闭
+  assert.equal(bg.calls.removedSession.includes('wireframe:5'), true)
+  assert.equal(bg.sessionStore.has('wireframe:5'), false)
+})

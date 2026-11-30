@@ -1,0 +1,462 @@
+;(() => {
+  'use strict'
+
+  const { snap, isSignificant, collectChanges, computeRects, buildIntentPackage, changesToText } = window.WireframeCore
+  const t = (key, values) => window.PinpointI18n.t(key, values)
+
+  const srcTabId = Number(new URLSearchParams(location.search).get('src'))
+  const probe = document.getElementById('probe')
+  const canvas = document.getElementById('canvas')
+  const historyList = document.getElementById('history-list')
+  const intentBox = document.getElementById('intent-box')
+  const notesBox = document.getElementById('notes-box')
+  const captureInfo = document.getElementById('capture-info')
+  const blockCount = document.getElementById('block-count')
+  const btnUndo = document.getElementById('btn-undo')
+  const btnRedo = document.getElementById('btn-redo')
+  const btnCopy = document.getElementById('btn-copy')
+
+  const MAX_BLOCKS = 600
+  const EDGE = 6 // 靠近块边缘 6px 内按住 = 改大小，其余 = 移动
+
+  let elements = []   // { id, tag, text, rect, depth, selector, block }
+  let history = []    // { id, type, from, to }
+  let cursor = -1
+  let selectedBlock = null
+  let drag = null
+  let snapshotMeta = null
+  let canvasW = 1440
+
+  /* ---------- 快照加载 ---------- */
+
+  chrome.runtime.sendMessage({ type: 'GET_WIREFRAME_SNAPSHOT', srcTabId }).then((snapData) => {
+    if (!snapData || !snapData.html) {
+      captureInfo.textContent = t('快照加载失败，请回到原页面重新打开整页调整')
+      captureInfo.classList.add('error')
+      return
+    }
+    snapshotMeta = snapData
+    canvasW = snapData.viewport.w
+    probe.style.width = snapData.viewport.w + 'px'
+    probe.style.height = snapData.viewport.h + 'px'
+    canvas.style.width = snapData.viewport.w + 'px'
+    probe.srcdoc = injectBase(snapData.html, snapData.url)
+
+    let done = false
+    const tryCapture = () => {
+      if (done) return
+      if (!probe.contentDocument || !probe.contentDocument.body) return
+      done = true
+      capture()
+    }
+    probe.addEventListener('load', tryCapture)
+    // 兜底：个别跨域资源挂起时 load 迟迟不来，CSS 布局通常早已就位。
+    setTimeout(tryCapture, 6000)
+  }).catch(() => {
+    captureInfo.textContent = t('快照加载失败，请回到原页面重新打开整页调整')
+    captureInfo.classList.add('error')
+  })
+
+  function injectBase(html, url) {
+    const base = '<base href="' + url.replace(/"/g, '&quot;') + '">'
+    if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (m) => m + base)
+    if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (m) => m + base)
+    return base + html
+  }
+
+  /* ---------- 抓取与线框块（算法平移自原型 app.js） ---------- */
+
+  function visible(el) {
+    const s = probe.contentDocument.defaultView.getComputedStyle(el)
+    return s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity) !== 0
+  }
+
+  function directText(el) {
+    let text = ''
+    for (const node of el.childNodes) {
+      if (node.nodeType === Node.TEXT_NODE) text += node.textContent
+    }
+    return text.trim()
+  }
+
+  function isLeafVisual(el) {
+    const r = el.getBoundingClientRect()
+    if (r.width < 10 || r.height < 8) return false
+    if (!visible(el)) return false
+    const tag = el.tagName.toLowerCase()
+    if (['img', 'input', 'button', 'textarea', 'select'].includes(tag)) return true
+    return !!directText(el)
+  }
+
+  function collect(el, out, depth) {
+    for (const child of el.children) {
+      const tag = child.tagName.toUpperCase()
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') continue
+      if (isLeafVisual(child)) {
+        out.push({ el: child, depth })
+        if (out.length >= MAX_BLOCKS) return
+        continue
+      }
+      collect(child, out, depth + 1)
+      if (out.length >= MAX_BLOCKS) return
+    }
+  }
+
+  function roughSelector(el) {
+    const doc = probe.contentDocument
+    const parts = []
+    let node = el
+    while (node && node !== doc.body && parts.length < 6) {
+      let part = node.tagName.toLowerCase()
+      if (node.id) {
+        parts.unshift('#' + node.id)
+        return 'body > ' + parts.join(' > ')
+      }
+      const parent = node.parentElement
+      if (parent) {
+        const same = Array.prototype.filter.call(parent.children, (c) => c.tagName === node.tagName)
+        if (same.length > 1) part += ':nth-of-type(' + (same.indexOf(node) + 1) + ')'
+      }
+      parts.unshift(part)
+      node = parent
+    }
+    return 'body' + (parts.length ? ' > ' + parts.join(' > ') : '')
+  }
+
+  function capture() {
+    const doc = probe.contentDocument
+    const found = []
+    collect(doc.body, found, 1)
+
+    canvas.innerHTML = ''
+    elements = []
+    const docH = Math.max(doc.documentElement.scrollHeight, snapshotMeta.viewport.h)
+    probe.style.height = docH + 'px'
+    canvas.style.height = docH + 'px'
+
+    found.forEach((item, i) => {
+      const r = item.el.getBoundingClientRect()
+      const tag = item.el.tagName.toLowerCase()
+      const block = document.createElement('div')
+      block.className = 'block tag-' + tag
+      block.style.left = snap(r.x) + 'px'
+      block.style.top = snap(r.y) + 'px'
+      block.style.width = r.width + 'px'
+      block.style.height = r.height + 'px'
+      const text = directText(item.el) || item.el.value || item.el.getAttribute('placeholder') ||
+        (tag === 'img' ? item.el.getAttribute('alt') || '🖼' : '')
+      block.textContent = text.slice(0, 40) || '　'
+      block.style.fontSize = Math.max(10, Math.min(15, r.height * 0.38)) + 'px'
+      const chip = document.createElement('span')
+      chip.className = 'tag-chip'
+      chip.textContent = '#' + (i + 1) + ' ' + tag
+      block.appendChild(chip)
+
+      const info = {
+        id: i + 1,
+        tag,
+        text: (directText(item.el) || item.el.value || item.el.getAttribute('placeholder') || '').trim().slice(0, 40),
+        rect: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) },
+        depth: item.depth,
+        selector: roughSelector(item.el)
+      }
+      info.block = block
+      bindBlock(block, info)
+      canvas.appendChild(block)
+      elements.push(info)
+    })
+
+    history = []
+    cursor = -1
+    renderHistory()
+    blockCount.textContent = t('{n} 个元素', { n: elements.length })
+    document.title = t('整页调整') + ' — ' + (snapshotMeta.title || snapshotMeta.url)
+  }
+
+  /* ---------- 拖拽与改尺寸（平移自原型，历史改为纯数据条目） ---------- */
+
+  function resizeDirAt(block, clientX, clientY) {
+    const r = block.getBoundingClientRect()
+    const band = Math.min(EDGE, r.width / 4, r.height / 4)
+    const nearR = r.right - clientX <= band
+    const nearB = r.bottom - clientY <= band
+    if (nearR && nearB) return 'resize-both'
+    if (nearR) return 'resize-r'
+    if (nearB) return 'resize-b'
+    return 'move'
+  }
+
+  function cursorFor(dir) {
+    if (dir === 'resize-r') return 'ew-resize'
+    if (dir === 'resize-b') return 'ns-resize'
+    if (dir === 'resize-both') return 'nwse-resize'
+    return 'grab'
+  }
+
+  function bindBlock(block, info) {
+    block.addEventListener('pointermove', (e) => {
+      if (drag) return
+      block.style.cursor = cursorFor(resizeDirAt(block, e.clientX, e.clientY))
+    })
+
+    block.addEventListener('pointerdown', (e) => {
+      select(block)
+      const mode = resizeDirAt(block, e.clientX, e.clientY)
+      drag = {
+        mode,
+        id: info.id,
+        block,
+        startX: e.clientX,
+        startY: e.clientY,
+        orig: {
+          x: parseFloat(block.style.left),
+          y: parseFloat(block.style.top),
+          w: parseFloat(block.style.width),
+          h: parseFloat(block.style.height)
+        }
+      }
+      block.classList.add('dragging')
+      block.style.cursor = mode === 'move' ? 'grabbing' : cursorFor(mode)
+      block.setPointerCapture(e.pointerId)
+      e.preventDefault()
+    })
+
+    block.addEventListener('pointermove', (e) => {
+      if (!drag || drag.block !== block) return
+      const dx = e.clientX - drag.startX
+      const dy = e.clientY - drag.startY
+      if (drag.mode === 'move') {
+        block.style.left = drag.orig.x + dx + 'px'
+        block.style.top = drag.orig.y + dy + 'px'
+      }
+      if (drag.mode.includes('resize')) {
+        if (drag.mode !== 'resize-b') block.style.width = Math.max(20, drag.orig.w + dx) + 'px'
+        if (drag.mode !== 'resize-r') block.style.height = Math.max(16, drag.orig.h + dy) + 'px'
+      }
+    })
+
+    block.addEventListener('pointerup', () => {
+      if (!drag || drag.block !== block) return
+      block.classList.remove('dragging')
+      const o = drag.orig
+      const mode = drag.mode
+      drag = null
+      block.style.cursor = 'grab'
+
+      // 吸附到网格
+      let nx = snap(parseFloat(block.style.left))
+      let ny = snap(parseFloat(block.style.top))
+      let nw = mode.includes('resize') ? snap(parseFloat(block.style.width)) : o.w
+      let nh = mode.includes('resize') ? snap(parseFloat(block.style.height)) : o.h
+      if (mode === 'move') {
+        nx = Math.min(Math.max(0, nx), Math.max(0, canvasW - nw))
+        ny = Math.max(0, ny)
+      }
+
+      const dx = Math.round(nx - o.x)
+      const dy = Math.round(ny - o.y)
+      const dW = Math.round(nw - o.w)
+      const dH = Math.round(nh - o.h)
+
+      // 降噪：手抖忽略
+      if (!isSignificant(mode, dx, dy, dW, dH)) {
+        block.style.left = o.x + 'px'
+        block.style.top = o.y + 'px'
+        block.style.width = o.w + 'px'
+        block.style.height = o.h + 'px'
+        return
+      }
+
+      block.style.left = nx + 'px'
+      block.style.top = ny + 'px'
+      block.style.width = nw + 'px'
+      block.style.height = nh + 'px'
+
+      history = history.slice(0, cursor + 1)
+      history.push({ id: info.id, type: mode === 'move' ? 'move' : 'resize', from: o, to: { x: nx, y: ny, w: nw, h: nh } })
+      cursor = history.length - 1
+      renderHistory()
+    })
+  }
+
+  function select(block) {
+    if (selectedBlock) selectedBlock.classList.remove('selected')
+    selectedBlock = block
+    block.classList.add('selected')
+  }
+
+  /* ---------- 历史与时间跳转 ---------- */
+
+  const initialRects = () => {
+    const rects = {}
+    for (const e of elements) rects[e.id] = { x: snap(e.rect.x), y: snap(e.rect.y), w: e.rect.w, h: e.rect.h }
+    return rects
+  }
+
+  function currentRects() {
+    const rects = {}
+    for (const e of elements) {
+      rects[e.id] = {
+        x: parseFloat(e.block.style.left),
+        y: parseFloat(e.block.style.top),
+        w: parseFloat(e.block.style.width),
+        h: parseFloat(e.block.style.height)
+      }
+    }
+    return rects
+  }
+
+  function nameOf(id) {
+    const e = elements.find((el) => el.id === id)
+    if (!e) return '#' + id
+    return e.tag + '·' + (e.text ? e.text.slice(0, 12) : '(空)')
+  }
+
+  function setCursor(k) {
+    const rects = computeRects(history, k, initialRects())
+    for (const e of elements) {
+      const r = rects[e.id]
+      if (!r) continue
+      e.block.style.left = r.x + 'px'
+      e.block.style.top = r.y + 'px'
+      e.block.style.width = r.w + 'px'
+      e.block.style.height = r.h + 'px'
+    }
+    cursor = k
+    renderHistory()
+  }
+
+  function undo() { if (cursor >= 0) setCursor(cursor - 1) }
+  function redo() { if (cursor < history.length - 1) setCursor(cursor + 1) }
+
+  function describe(entry) {
+    if (entry.type === 'resize') {
+      return '[' + t('尺寸') + '] ' + nameOf(entry.id)
+    }
+    return '[' + t('移') + '] ' + nameOf(entry.id)
+  }
+
+  function renderHistory() {
+    historyList.innerHTML = ''
+    if (history.length === 0) {
+      const li = document.createElement('li')
+      li.className = 'muted'
+      li.textContent = t('还没有操作')
+      historyList.appendChild(li)
+    }
+    history.forEach((entry, i) => {
+      const li = document.createElement('li')
+      if (i === cursor) li.className = 'current'
+      if (i > cursor) li.className = 'future'
+      const no = document.createElement('span')
+      no.className = 'no'
+      no.textContent = '#' + (i + 1)
+      const label = document.createElement('span')
+      label.textContent = describe(entry)
+      const dxdy = document.createElement('span')
+      dxdy.className = 'dxdy'
+      if (entry.type === 'resize') {
+        const dW = entry.to.w - entry.from.w
+        const dH = entry.to.h - entry.from.h
+        dxdy.textContent = '(' + (dW > 0 ? '+' : '') + dW + ', ' + (dH > 0 ? '+' : '') + dH + ')'
+      } else {
+        const dx = entry.to.x - entry.from.x
+        const dy = entry.to.y - entry.from.y
+        dxdy.textContent = '(' + (dx > 0 ? '+' : '') + dx + ', ' + (dy > 0 ? '+' : '') + dy + ')'
+      }
+      li.appendChild(no)
+      li.appendChild(label)
+      li.appendChild(dxdy)
+      li.addEventListener('click', () => setCursor(i))
+      historyList.appendChild(li)
+    })
+    btnUndo.disabled = cursor < 0
+    btnRedo.disabled = cursor >= history.length - 1
+    intentBox.value = changesToText(collectChanges(history, currentRects()), nameOf)
+  }
+
+  /* ---------- 意图包：截图 + 复制 JSON + 下载两张图 ---------- */
+
+  async function copyIntent() {
+    btnCopy.disabled = true
+    try {
+      // after 截图：临时只显示画布（隐藏顶栏与左右栏），截完还原
+      document.body.classList.add('capturing')
+      await doubleRaf()
+      let afterShot = null
+      try {
+        const resp = await chrome.runtime.sendMessage({ type: 'CAPTURE_WIREFRAME_AFTER' })
+        afterShot = (resp && resp.dataUrl) || null
+      } catch { /* 截图失败不阻塞意图包复制 */ }
+      document.body.classList.remove('capturing')
+
+      const changes = collectChanges(history, currentRects())
+      const pack = buildIntentPackage({
+        pageUrl: snapshotMeta.url,
+        capturedAt: snapshotMeta.capturedAt,
+        viewport: snapshotMeta.viewport,
+        elements: elements.map((e) => ({
+          id: e.id, tag: e.tag, text: e.text, rect: e.rect, depth: e.depth, selector: e.selector
+        })),
+        changes,
+        notes: notesBox.value.trim(),
+        screenshots: {
+          before: snapshotMeta.beforeShot ? 'before.png' : null,
+          afterWireframe: afterShot ? 'wireframe.png' : null
+        }
+      })
+
+      await navigator.clipboard.writeText(JSON.stringify(pack, null, 2))
+
+      const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, '')
+      if (snapshotMeta.beforeShot) await downloadDataUrl(snapshotMeta.beforeShot, 'intentmark-before-' + stamp + '.png')
+      if (afterShot) await downloadDataUrl(afterShot, 'intentmark-after-' + stamp + '.png')
+
+      flashButton(btnCopy, t('✓ 已复制'))
+    } catch (error) {
+      flashButton(btnCopy, t('复制失败：{error}', { error: error.message || error }))
+    } finally {
+      btnCopy.disabled = false
+    }
+  }
+
+  async function downloadDataUrl(dataUrl, filename) {
+    const blob = await (await fetch(dataUrl)).blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 30000)
+  }
+
+  function flashButton(button, text) {
+    const original = button.textContent
+    button.textContent = text
+    setTimeout(() => { button.textContent = original }, 2000)
+  }
+
+  function doubleRaf() {
+    return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  }
+
+  /* ---------- 事件绑定与 i18n ---------- */
+
+  btnUndo.addEventListener('click', undo)
+  btnRedo.addEventListener('click', redo)
+  btnCopy.addEventListener('click', copyIntent)
+
+  document.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+      e.preventDefault()
+      if (e.shiftKey) redo()
+      else undo()
+    }
+  })
+
+  window.PinpointI18n.ready.then(() => {
+    window.PinpointI18n.render(document)
+    notesBox.placeholder = t('补充说明（可选）')
+    document.title = t('整页调整')
+  })
+})()

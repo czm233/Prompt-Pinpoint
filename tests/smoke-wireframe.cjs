@@ -1,0 +1,211 @@
+// 整页调整（wireframe）无头冒烟：真实 CDP 鼠标事件驱动，验证 srcdoc 渲染 / 抓取 / 拖拽 / 改尺寸 / 历史 / 撤销 / 时间跳转。
+// Chrome 稳定版无头模式禁用 --load-extension，故用本地 HTTP + chrome API mock 跑页面层；
+// background 消息链路由 tests/wireframe.test.cjs 的 vm 单测覆盖。
+// 用法：node smoke-wireframe.cjs <browser-ws-url> [page-origin]
+const BROWSER_WS = process.argv[2]
+const PAGE_URL = (process.argv[3] || 'http://127.0.0.1:9340') + '/wireframe.html?src=1'
+
+const MOCK_HTML = `<!DOCTYPE html><html><head><style>
+body{margin:0;font-family:sans-serif}
+h1{margin:0;padding:20px;background:#eee;font-size:24px}
+p{padding:12px;margin:0}
+button{margin:12px;padding:8px 16px}
+.spacer{height:400px}
+</style></head><body>
+<h1>Smoke Test Page</h1>
+<p>First paragraph with some text content here.</p>
+<button>Click me</button>
+<div class="spacer"></div>
+<p>Second paragraph near the bottom.</p>
+</body></html>`
+
+const SNAPSHOT = {
+  html: MOCK_HTML, url: 'https://example.com/', title: 'Smoke',
+  viewport: { w: 500, h: 800, scrollX: 0, scrollY: 0 }, beforeShot: null, capturedAt: '2026-11-30T16:00:00+08:00'
+}
+
+const CHROME_MOCK = `(function() {
+  if (window.chrome && window.chrome.runtime) return
+  window.__evts = []
+  for (const type of ['pointerdown', 'pointermove', 'pointerup']) {
+    window.addEventListener(type, (e) => {
+      if (window.__evts.length < 300) {
+        const tgt = (e.target && (e.target.className || e.target.tagName)) || 'none'
+        window.__evts.push(type.replace('pointer', 'P') + '@' + Math.round(e.clientX) + ',' + Math.round(e.clientY) +
+          ' b=' + e.button + '/' + e.buttons + ' pid=' + e.pointerId + ' t=' + String(tgt).slice(0, 24))
+      }
+    }, true)
+  }
+  window.chrome = {
+    runtime: {
+      sendMessage: (msg) => {
+        if (msg.type === 'GET_WIREFRAME_SNAPSHOT') return Promise.resolve(${JSON.stringify(SNAPSHOT)})
+        if (msg.type === 'CAPTURE_WIREFRAME_AFTER') return Promise.resolve({ dataUrl: null })
+        return Promise.resolve({})
+      }
+    },
+    storage: {
+      sync: { get: () => Promise.resolve({ language: 'zh' }) },
+      session: { get: async () => ({}), set: async () => {}, remove: async () => {} },
+      onChanged: { addListener() {} }
+    }
+  }
+})()`
+
+function connect(url) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url)
+    const api = {
+      ws, nextId: 1, pending: new Map(),
+      send(method, params = {}, sessionId) {
+        return new Promise((res, rej) => {
+          const id = api.nextId++
+          api.pending.set(id, { res, rej })
+          const msg = { id, method, params }
+          if (sessionId) msg.sessionId = sessionId
+          ws.send(JSON.stringify(msg))
+        })
+      }
+    }
+    ws.onerror = () => reject(new Error('ws error ' + url))
+    ws.onmessage = (event) => {
+      const msg = JSON.parse(event.data)
+      if (msg.id && api.pending.has(msg.id)) {
+        const { res, rej } = api.pending.get(msg.id)
+        api.pending.delete(msg.id)
+        msg.error ? rej(new Error(JSON.stringify(msg.error))) : res(msg.result)
+      }
+    }
+    ws.onopen = () => resolve(api)
+  })
+}
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms))
+
+async function evalIn(page, expression) {
+  const r = await page.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+  if (r.exceptionDetails) throw new Error('eval failed: ' + JSON.stringify(r.exceptionDetails.exception?.description || r.exceptionDetails))
+  return r.result.value
+}
+
+const results = []
+function check(name, ok, detail) {
+  results.push({ name, ok, detail })
+  console.log((ok ? 'PASS' : 'FAIL') + ' | ' + name + (detail !== undefined ? ' | ' + detail : ''))
+}
+
+async function main() {
+  const browser = await connect(BROWSER_WS)
+
+  // 1. 开页面（about:blank）→ attach → 注入 chrome mock → 导航到 wireframe.html
+  const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' })
+  const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true })
+  const page = { send: (m, p = {}) => browser.send(m, p, sessionId) }
+  await page.send('Page.enable')
+  await page.send('Page.addScriptToEvaluateOnNewDocument', { source: CHROME_MOCK })
+  await page.send('Page.navigate', { url: PAGE_URL })
+  await sleep(2000)  // 等待 srcdoc load + capture()
+
+  // 3. 抓取结果
+  const blockCount = await evalIn(page, 'document.querySelectorAll(".block").length')
+  check('线框块抓取数量（预期 4：h1/p/button/p2）', blockCount === 4, 'got ' + blockCount)
+  const countText = await evalIn(page, 'document.getElementById("block-count").textContent')
+  check('画布头计数文案', /4/.test(String(countText)), countText)
+  const histEmpty = await evalIn(page, 'document.querySelector("#history-list li").textContent')
+  check('空历史占位文案', histEmpty.includes('还没有操作') || /No changes/i.test(histEmpty), histEmpty)
+  const chipText = await evalIn(page, 'document.querySelector(".tag-chip").textContent')
+  check('编号 chip（#1 h1）', /^#1 h1/.test(chipText), chipText)
+  const probeDoc = await evalIn(page, '!!document.getElementById("probe").contentDocument.body.querySelector("h1")')
+  check('srcdoc 快照 iframe 渲染出原页面', probeDoc === true)
+
+  // 4. 模拟拖拽第一个块（中心按住 → 移动 80px → 抬起）
+  const b1 = await evalIn(page, '(()=>{const b=document.querySelector(".block");const r=b.getBoundingClientRect();return {x:r.x+r.width/2, y:r.y+r.height/2, left:parseFloat(b.style.left), top:parseFloat(b.style.top)}})()')
+  const mouse = async (type, x, y, buttons) => page.send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mousePressed' || type === 'mouseReleased' ? 'left' : 'none', buttons: buttons || 0, clickCount: type.includes('Pressed') || type.includes('Released') ? 1 : 0 })
+  await mouse('mouseMoved', b1.x, b1.y, 0)
+  await mouse('mousePressed', b1.x, b1.y, 1)
+  for (let step = 1; step <= 8; step++) {
+    await mouse('mouseMoved', b1.x + step * 10, b1.y + step * 10, 1)
+    await sleep(30)
+  }
+  await mouse('mouseReleased', b1.x + 80, b1.y + 80, 0)
+  await sleep(300)
+  const b1After = await evalIn(page, '(()=>{const b=document.querySelector(".block");return {left:parseFloat(b.style.left), top:parseFloat(b.style.top)}})()')
+  check('拖拽 80px 吸附后位置（x/y 各 +80）', b1After.left === b1.left + 80 && b1After.top === b1.top + 80, JSON.stringify(b1After))
+  const histCount = await evalIn(page, 'document.querySelectorAll("#history-list li:not(.muted)").length')
+  check('历史列表新增 1 条真实记录', histCount === 1, 'got ' + histCount)
+  const undoEnabled = await evalIn(page, '!document.getElementById("btn-undo").disabled')
+  check('撤销按钮可用', undoEnabled)
+  const intent = await evalIn(page, 'document.getElementById("intent-box").value')
+  check('意图文本生成（含移动描述）', /右移/.test(intent) || /右/.test(intent), JSON.stringify(intent))
+
+  // 5. 撤销 → h1 回原位；再重做 → h1 回 (+80,+80)
+  await evalIn(page, 'document.getElementById("btn-undo").click()')
+  await sleep(150)
+  const b1Undo = await evalIn(page, 'parseFloat(document.querySelector(".block").style.left)')
+  check('撤销后 h1 回到初始位置', b1Undo === b1.left, 'left=' + b1Undo)
+  await evalIn(page, 'document.getElementById("btn-redo").click()')
+  await sleep(150)
+  const b1Redo = await evalIn(page, 'parseFloat(document.querySelector(".block").style.left)')
+  check('重做后 h1 回到拖动后位置', b1Redo === b1After.left, 'left=' + b1Redo)
+
+  // 6. 撤销 h1 移动后再改尺寸（避免移动后的 h1 以 z-index:10 挡住 p 的右下角）
+  await evalIn(page, 'document.getElementById("btn-undo").click()')
+  await sleep(150)
+  const b2 = await evalIn(page, '(()=>{const b=document.querySelectorAll(".block")[1];const r=b.getBoundingClientRect();return {x:r.right-2, y:r.bottom-2, w:parseFloat(b.style.width), h:parseFloat(b.style.height)}})()')
+  const hitEl = await evalIn(page, 'document.elementFromPoint(' + b2.x + ', ' + b2.y + ')?.className || "none"')
+  check('resize 起点 hit-test 命中 p 块', String(hitEl).includes('block'), hitEl)
+  await mouse('mouseMoved', b2.x, b2.y, 0)
+  await mouse('mousePressed', b2.x, b2.y, 1)
+  for (let step = 1; step <= 4; step++) {
+    await mouse('mouseMoved', b2.x + step * 10, b2.y + step * 6, 1)
+    await sleep(30)
+  }
+  await mouse('mouseReleased', b2.x + 40, b2.y + 24, 0)
+  await sleep(300)
+  const b2After = await evalIn(page, '(()=>{const b=document.querySelectorAll(".block")[1];return {w:parseFloat(b.style.width), h:parseFloat(b.style.height)}})()')
+  const expectW = 500 + 40 + (8 - (500 + 40) % 8) % 8  // snap(540) = 544
+  const expectH = 42 + 24 - ((42 + 24) % 8)            // snap(66) = 64
+  check('边缘改尺寸（吸附后 w+44, h+22）', b2After.w === expectW && b2After.h === expectH, JSON.stringify(b2After))
+  const histCount2 = await evalIn(page, 'document.querySelectorAll("#history-list li:not(.muted)").length')
+  check('undo 到底后新操作截断旧历史（只剩 resize 1 条）', histCount2 === 1, 'got ' + histCount2)
+  const redoDisabled = await evalIn(page, 'document.getElementById("btn-redo").disabled')
+  check('历史截断后重做不可用', redoDisabled === true)
+  const intent2 = await evalIn(page, 'document.getElementById("intent-box").value')
+  check('意图文本含尺寸变化', /宽/.test(intent2) && /高/.test(intent2), JSON.stringify(intent2))
+
+  // 7. 撤销 resize → 尺寸恢复、h1 保持已撤销状态
+  await evalIn(page, 'document.getElementById("btn-undo").click()')
+  await sleep(200)
+  const b2Undo = await evalIn(page, '(()=>{const b=document.querySelectorAll(".block")[1];return {w:parseFloat(b.style.width), h:parseFloat(b.style.height)}})()')
+  check('撤销后尺寸恢复', b2Undo.w === b2.w && b2Undo.h === b2.h, JSON.stringify(b2Undo))
+  const b1Still = await evalIn(page, 'parseFloat(document.querySelector(".block").style.left)')
+  check('撤销 resize 不影响 h1 的状态', b1Still === b1.left, 'left=' + b1Still)
+
+  // 8. 时间跳转：点击历史条目 1（resize 步）跳回该状态，再 undo 回初始
+  const liCount = await evalIn(page, 'document.querySelectorAll("#history-list li:not(.muted)").length')
+  if (liCount >= 1) {
+    await evalIn(page, 'document.getElementById("btn-undo").click()')
+    await sleep(200)
+    const b2Undo2 = await evalIn(page, 'parseFloat(document.querySelectorAll(".block")[1].style.width)')
+    check('撤销后 p 恢复初始宽', b2Undo2 === 500, 'w=' + b2Undo2)
+    await evalIn(page, 'document.querySelector("#history-list li").click()')
+    await sleep(200)
+    const b2Jump = await evalIn(page, '(()=>{const b=document.querySelectorAll(".block")[1];return {w:parseFloat(b.style.width), h:parseFloat(b.style.height)}})()')
+    check('点击历史条目跳转：p 尺寸恢复为改后值', b2Jump.w === expectW && b2Jump.h === expectH, JSON.stringify(b2Jump))
+    const h1Jump = await evalIn(page, 'parseFloat(document.querySelector(".block").style.left)')
+    check('跳转后 h1 保持初始位置（移动已被截断出历史）', h1Jump === b1.left, 'left=' + h1Jump)
+  }
+
+  const failed = results.filter(r => !r.ok)
+  console.log('---')
+  // 调试：pointer 事件流（最后 40 条）
+  try {
+    const evts = await evalIn(page, '(window.__evts || []).filter(s => s[0] === "P" && (s.slice(0, 7) === "Pdown@" || s.slice(0, 5) === "Pup@")).join("\\n") + "\\n---MOVES-TAIL---\\n" + (window.__evts || []).slice(-12).join("\\n")')
+    if (failed.length > 0) console.log('EVENT TAIL:\n' + evts)
+  } catch {}
+  console.log(`SMOKE ${failed.length === 0 ? 'ALL PASS' : failed.length + ' FAILED'} (${results.length - failed.length}/${results.length})`)
+  await browser.send('Target.closeTarget', { targetId }).catch(() => {})
+  process.exit(failed.length === 0 ? 0 : 1)
+}
+
+main().catch(e => { console.error('SMOKE ERROR', e.message); process.exit(2) })

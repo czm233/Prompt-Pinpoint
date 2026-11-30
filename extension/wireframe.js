@@ -15,6 +15,7 @@
   const btnUndo = document.getElementById('btn-undo')
   const btnRedo = document.getElementById('btn-redo')
   const btnCopy = document.getElementById('btn-copy')
+  const btnChips = document.getElementById('btn-chips')
 
   const MAX_BLOCKS = 600
   const EDGE = 6 // 靠近块边缘 6px 内按住 = 改大小，其余 = 移动
@@ -474,6 +475,13 @@
   btnUndo.addEventListener('click', undo)
   btnRedo.addEventListener('click', redo)
   btnCopy.addEventListener('click', copyIntent)
+
+  // 编号 chip 默认隐藏，顶栏「编号」切换（隐藏时块的文字照常显示，编号仍进意图包）
+  document.body.classList.add('hide-chips')
+  btnChips.addEventListener('click', () => {
+    const hidden = document.body.classList.toggle('hide-chips')
+    btnChips.classList.toggle('on', !hidden)
+  })
 
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {

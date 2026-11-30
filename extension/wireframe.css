@@ -152,6 +152,9 @@ body {
   max-width: 100%;
   white-space: nowrap;
 }
+/* 编号 chip 默认隐藏（body.hide-chips），顶栏「编号」按钮切换 */
+body.hide-chips .tag-chip { display: none; }
+.tool-btn.on { background: #2563eb; border-color: #2563eb; }
 
 /* 右侧栏 */
 .side {

@@ -117,6 +117,15 @@ async function main() {
   check('空历史占位文案', histEmpty.includes('还没有操作') || /No changes/i.test(histEmpty), histEmpty)
   const chipText = await evalIn(page, 'document.querySelector(".tag-chip").textContent')
   check('编号 chip（#1 h1）', /^#1 h1/.test(chipText), chipText)
+  // 编号 chip 默认隐藏，「编号」按钮切换显示
+  const chipHidden = await evalIn(page, 'document.querySelector(".tag-chip").offsetParent === null')
+  check('编号 chip 默认隐藏', chipHidden === true)
+  await evalIn(page, 'document.getElementById("btn-chips").click()')
+  await sleep(150)
+  const chipShown = await evalIn(page, 'document.querySelector(".tag-chip").offsetParent !== null && document.getElementById("btn-chips").classList.contains("on")')
+  check('「编号」按钮点开：chip 显示且按钮高亮', chipShown === true)
+  await evalIn(page, 'document.getElementById("btn-chips").click()')
+  await sleep(150)
   // UI 库标准结构 <button><span>文字</span></button>：button 块必须显示内层文字（防回归：曾有整体丢字 bug）
   const btnText = await evalIn(page, `(()=>{const blocks=Array.from(document.querySelectorAll(".block"));const btn=blocks.find(b=>b.classList.contains("tag-button"));const chip=btn.querySelector(".tag-chip");return btn.textContent.replace(chip.textContent,"").trim()})()`)
   check('button 内层 span 文字上块（"Click me"）', btnText === 'Click me', JSON.stringify(btnText))

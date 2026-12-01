@@ -24,6 +24,7 @@
   let history = []    // { id, type, from, to }
   let cursor = -1
   let selectedBlock = null
+  const selection = new Set()
   let drag = null
   let snapshotMeta = null
   let canvasW = 1440
@@ -298,22 +299,30 @@
     })
 
     block.addEventListener('pointerdown', (e) => {
-      select(block)
-      const mode = resizeDirAt(block, e.clientX, e.clientY)
+      // Ctrl/Cmd/Shift + 点击：加入/移出多选，不进入拖拽（框图工具习惯）
+      if (e.ctrlKey || e.metaKey || e.shiftKey) {
+        select(block, true)
+        e.preventDefault()
+        return
+      }
+      if (!selection.has(info.id)) select(block, false)
+      const mode = selection.size > 1 ? 'move' : resizeDirAt(block, e.clientX, e.clientY)
+      const origs = {}
+      for (const id of selection) {
+        const b = elements.find(el => el.id === id).block
+        origs[id] = { x: parseFloat(b.style.left), y: parseFloat(b.style.top), w: parseFloat(b.style.width), h: parseFloat(b.style.height) }
+        b.classList.add('dragging')
+      }
       drag = {
         mode,
         id: info.id,
         block,
+        ids: [...selection],
+        origs,
         startX: e.clientX,
         startY: e.clientY,
-        orig: {
-          x: parseFloat(block.style.left),
-          y: parseFloat(block.style.top),
-          w: parseFloat(block.style.width),
-          h: parseFloat(block.style.height)
-        }
+        orig: origs[info.id]
       }
-      block.classList.add('dragging')
       block.style.cursor = mode === 'move' ? 'grabbing' : cursorFor(mode)
       try { block.setPointerCapture(e.pointerId) } catch (err) { /* capture 失效不阻塞拖拽 */ }
       e.preventDefault()
@@ -324,14 +333,18 @@
   // （capture 在部分场景不生效，鼠标移出块后事件 target 变回画布，块级监听会丢事件）。
   document.addEventListener('pointermove', (e) => {
     if (!drag) return
-    const block = drag.block
     const dx = e.clientX - drag.startX
     const dy = e.clientY - drag.startY
     if (drag.mode === 'move') {
-      block.style.left = drag.orig.x + dx + 'px'
-      block.style.top = drag.orig.y + dy + 'px'
+      for (const id of drag.ids) {
+        const o = drag.origs[id]
+        const b = elements.find(el => el.id === id).block
+        b.style.left = o.x + dx + 'px'
+        b.style.top = o.y + dy + 'px'
+      }
     }
     if (drag.mode.includes('resize')) {
+      const block = drag.block
       if (drag.mode !== 'resize-b') block.style.width = Math.max(20, drag.orig.w + dx) + 'px'
       if (drag.mode !== 'resize-r') block.style.height = Math.max(16, drag.orig.h + dy) + 'px'
     }
@@ -340,64 +353,111 @@
   document.addEventListener('pointerup', () => {
     if (!drag) return
     const block = drag.block
-    block.classList.remove('dragging')
+    for (const id of drag.ids) elements.find(el => el.id === id).block.classList.remove('dragging')
     const o = drag.orig
     const mode = drag.mode
-    const id = drag.id
+    const dragIds = drag.ids
+    const dragOrigs = drag.origs
     drag = null
     block.style.cursor = 'grab'
 
-    // 吸附到网格
-    let nx = snap(parseFloat(block.style.left))
-    let ny = snap(parseFloat(block.style.top))
-    let nw = mode.includes('resize') ? snap(parseFloat(block.style.width)) : o.w
-    let nh = mode.includes('resize') ? snap(parseFloat(block.style.height)) : o.h
-    // 只做下限 clamp：上限不限制——块拖出画布时撑大画布（滚动条自动出现），
-    // 否则满宽块（w = 视口宽，如 h1/p）会被夹死在 x=0 无法水平表达。
-    nx = Math.max(0, nx)
-    ny = Math.max(0, ny)
+    // 吸附到网格 + 下限 clamp（上限不限制——块拖出画布时撑大画布）
+    const fix = (orig, nxRaw, nyRaw) => {
+      const nx = Math.max(0, snap(nxRaw))
+      const ny = Math.max(0, snap(nyRaw))
+      return { nx, ny, nw: orig.w, nh: orig.h }
+    }
+    const primary = fix(o, parseFloat(block.style.left), parseFloat(block.style.top))
+    if (mode.includes('resize')) {
+      primary.nw = Math.max(20, snap(parseFloat(block.style.width)))
+      primary.nh = Math.max(16, snap(parseFloat(block.style.height)))
+    }
+    const dx = Math.round(primary.nx - o.x)
+    const dy = Math.round(primary.ny - o.y)
+    const dW = Math.round(primary.nw - o.w)
+    const dH = Math.round(primary.nh - o.h)
 
-    const dx = Math.round(nx - o.x)
-    const dy = Math.round(ny - o.y)
-    const dW = Math.round(nw - o.w)
-    const dH = Math.round(nh - o.h)
-
-    // 降噪：手抖忽略
+    // 降噪：手抖忽略（整组按同一主增量判定）
     if (!isSignificant(mode, dx, dy, dW, dH)) {
-      block.style.left = o.x + 'px'
-      block.style.top = o.y + 'px'
-      block.style.width = o.w + 'px'
-      block.style.height = o.h + 'px'
+      for (const gid of dragIds) {
+        const go = dragOrigs[gid]
+        const gb = elements.find(el => el.id === gid).block
+        gb.style.left = go.x + 'px'
+        gb.style.top = go.y + 'px'
+        gb.style.width = go.w + 'px'
+        gb.style.height = go.h + 'px'
+      }
       return
     }
 
-    block.style.left = nx + 'px'
-    block.style.top = ny + 'px'
-    block.style.width = nw + 'px'
-    block.style.height = nh + 'px'
+    const applied = []
+    for (const gid of dragIds) {
+      const go = dragOrigs[gid]
+      const gb = elements.find(el => el.id === gid).block
+      let g = { nx: go.x, ny: go.y, nw: go.w, nh: go.h }
+      if (mode === 'move') g = fix(go, parseFloat(gb.style.left), parseFloat(gb.style.top))
+      if (mode.includes('resize')) { g.nw = primary.nw; g.nh = primary.nh }
+      gb.style.left = g.nx + 'px'
+      gb.style.top = g.ny + 'px'
+      gb.style.width = g.nw + 'px'
+      gb.style.height = g.nh + 'px'
+      applied.push({ id: gid, from: go, to: { x: g.nx, y: g.ny, w: g.nw, h: g.nh } })
 
-    // 块的右/下边界超出画布时撑大画布，滚动条自动出现
-    const right = nx + nw
-    if (right > canvasW) {
-      canvasW = right
-      canvas.style.width = right + 'px'
-      if (document.body.classList.contains('mode-overlay')) probe.style.width = right + 'px'
+      // 块的右/下边界超出画布时撑大画布，滚动条自动出现
+      const right = g.nx + g.nw
+      if (right > canvasW) {
+        canvasW = right
+        canvas.style.width = right + 'px'
+        if (document.body.classList.contains('mode-overlay')) probe.style.width = right + 'px'
+      }
+      const bottom = g.ny + g.nh
+      const canvasH = parseFloat(canvas.style.height) || 0
+      if (bottom > canvasH) canvas.style.height = bottom + 'px'
     }
-    const bottom = ny + nh
-    const canvasH = parseFloat(canvas.style.height) || 0
-    if (bottom > canvasH) canvas.style.height = bottom + 'px'
 
     history = history.slice(0, cursor + 1)
-    history.push({ id, type: mode === 'move' ? 'move' : 'resize', from: o, to: { x: nx, y: ny, w: nw, h: nh } })
+    if (applied.length > 1) {
+      // 多选整组移动：一条历史记录承载全部成员，撤销/重做整组一步
+      history.push({ type: 'move', changes: applied })
+    } else {
+      const a = applied[0]
+      history.push({ id: a.id, type: mode === 'move' ? 'move' : 'resize', from: a.from, to: a.to })
+    }
     cursor = history.length - 1
     renderHistory()
   })
 
-  function select(block) {
-    if (selectedBlock) selectedBlock.classList.remove('selected')
-    selectedBlock = block
+  function select(block, additive = false) {
+    const info = elements.find(e => e.block === block)
+    if (!info) return
+    if (additive) {
+      if (selection.has(info.id)) {
+        selection.delete(info.id)
+        block.classList.remove('selected')
+        if (selectedBlock === block) selectedBlock = null
+        return
+      }
+    } else {
+      clearSelection()
+    }
+    selection.add(info.id)
     block.classList.add('selected')
+    selectedBlock = block
   }
+
+  function clearSelection() {
+    for (const e of elements) e.block.classList.remove('selected')
+    selection.clear()
+    selectedBlock = null
+  }
+
+  // 点空白处 / Esc 清空多选
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.target === canvas && !e.ctrlKey && !e.metaKey && !e.shiftKey) clearSelection()
+  })
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !(e.ctrlKey || e.metaKey)) clearSelection()
+  })
 
   /* ---------- 历史与时间跳转 ---------- */
 
@@ -444,6 +504,9 @@
   function redo() { if (cursor < history.length - 1) setCursor(cursor + 1) }
 
   function describe(entry) {
+    if (entry.changes) {
+      return '[' + t('移') + '] ' + t('{n} 个元素', { n: entry.changes.length })
+    }
     if (entry.type === 'resize') {
       return '[' + t('尺寸') + '] ' + nameOf(entry.id)
     }
@@ -469,7 +532,11 @@
       label.textContent = describe(entry)
       const dxdy = document.createElement('span')
       dxdy.className = 'dxdy'
-      if (entry.type === 'resize') {
+      if (entry.changes) {
+        const dx = entry.changes[0].to.x - entry.changes[0].from.x
+        const dy = entry.changes[0].to.y - entry.changes[0].from.y
+        dxdy.textContent = '(' + (dx > 0 ? '+' : '') + dx + ', ' + (dy > 0 ? '+' : '') + dy + ')'
+      } else if (entry.type === 'resize') {
         const dW = entry.to.w - entry.from.w
         const dH = entry.to.h - entry.from.h
         dxdy.textContent = '(' + (dW > 0 ? '+' : '') + dW + ', ' + (dH > 0 ? '+' : '') + dH + ')'

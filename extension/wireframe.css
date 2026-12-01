@@ -134,7 +134,6 @@ body.mode-overlay .canvas::before {
 .block.selected {
   border-color: #f59e0b;
   box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.35);
-  z-index: 10;
 }
 .block.dragging {
   opacity: 0.75;

@@ -38,7 +38,7 @@ const CHROME_MOCK = `(function() {
   window.__evts = []
   for (const type of ['pointerdown', 'pointermove', 'pointerup']) {
     window.addEventListener(type, (e) => {
-      if (window.__evts.length < 300) {
+      if (window.__evts.length < 3000) {
         const tgt = (e.target && (e.target.className || e.target.tagName)) || 'none'
         window.__evts.push(type.replace('pointer', 'P') + '@' + Math.round(e.clientX) + ',' + Math.round(e.clientY) +
           ' b=' + e.button + '/' + e.buttons + ' pid=' + e.pointerId + ' t=' + String(tgt).slice(0, 24))
@@ -161,7 +161,7 @@ async function main() {
 
   // 4. 模拟拖拽第一个块（中心按住 → 移动 80px → 抬起）
   const b1 = await evalIn(page, '(()=>{const b=document.querySelector(".block.tag-h1");const r=b.getBoundingClientRect();return {x:r.x+r.width/2, y:r.y+r.height/2, left:parseFloat(b.style.left), top:parseFloat(b.style.top)}})()')
-  const mouse = async (type, x, y, buttons) => page.send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mousePressed' || type === 'mouseReleased' ? 'left' : 'none', buttons: buttons || 0, clickCount: type.includes('Pressed') || type.includes('Released') ? 1 : 0 })
+  const mouse = async (type, x, y, buttons, modifiers = 0) => page.send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mousePressed' || type === 'mouseReleased' ? 'left' : 'none', buttons: buttons || 0, modifiers, clickCount: type.includes('Pressed') || type.includes('Released') ? 1 : 0 })
   await mouse('mouseMoved', b1.x, b1.y, 0)
   await mouse('mousePressed', b1.x, b1.y, 1)
   for (let step = 1; step <= 8; step++) {
@@ -325,11 +325,98 @@ async function main() {
   const sliderHidden = await evalIn(page, 'document.getElementById("ov-alpha").offsetParent === null')
   check('切回左右：浓度滑杆隐藏', sliderHidden === true)
 
+  // 10. 多选：Ctrl+点击加选，拖动整组一起动，一条历史整组撤销
+  {
+    // 动态挑两个"中心点可命中自身"的干净块 A/B（重叠区命中最上层小块是预期行为，不能写死目标；
+    // Ctrl+点击走页面内合成 PointerEvent——CDP 长序列下 modifiers 递送不稳，测的是同一处理器）
+    const picked = await evalIn(page, `(()=>{
+      const picked = []
+      for (const b of document.querySelectorAll('.block')) {
+        if (picked.length >= 2) break
+        const r = b.getBoundingClientRect()
+        const x = r.x + r.width / 2, y = r.y + r.height / 2
+        if (document.elementFromPoint(x, y) === b) { b.dataset.seltest = picked.length === 0 ? 'a' : 'b'; picked.push(b) }
+      }
+      return picked.length
+    })()`)
+    check('多选：存在两个干净可点的块', picked === 2, 'picked=' + picked)
+    const qa = 'document.querySelector(".block[data-seltest=a]")'
+    const qb = 'document.querySelector(".block[data-seltest=b]")'
+    const ctrlClick = (sel) => evalIn(page, `(()=>{
+      const b = ${sel}
+      const r = b.getBoundingClientRect()
+      b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 9, isPrimary: true, ctrlKey: true, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 }))
+      document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 9 }))
+      return document.querySelectorAll('.block.selected').length
+    })()`)
+    const centerOf = (sel) => evalIn(page, `(()=>{const b=${sel};const r=b.getBoundingClientRect();return {x:r.x+r.width/2, y:r.y+r.height/2}})()`)
+    const leftOf = (sel) => evalIn(page, `parseFloat(${sel}.style.left)`)
+    // 单击 A 单选
+    const ca = await centerOf(qa)
+    await mouse('mouseMoved', ca.x, ca.y, 0)
+    await mouse('mousePressed', ca.x, ca.y, 1)
+    await mouse('mouseReleased', ca.x, ca.y, 0)
+    await sleep(150)
+    const soloSel = await evalIn(page, 'document.querySelectorAll(".block.selected").length')
+    const aSolo = await evalIn(page, `${qa}.classList.contains('selected')`)
+    check('多选：单击只选一个（且是点中的那个）', soloSel === 1 && aSolo, 'selected=' + soloSel)
+    // Ctrl+点击 B 加选
+    const afterAdd = await ctrlClick(qb)
+    await sleep(150)
+    check('多选：Ctrl+点击加选到 2 个', afterAdd === 2, 'selected=' + afterAdd)
+    // 拖 A：整组一起动，一条历史
+    const histBeforeGroup = await evalIn(page, 'document.querySelectorAll("#history-list li:not(.muted)").length')
+    const aLeft0 = await leftOf(qa)
+    const bLeft0 = await leftOf(qb)
+    const ca2 = await centerOf(qa)
+    await mouse('mouseMoved', ca2.x, ca2.y, 0)
+    await mouse('mousePressed', ca2.x, ca2.y, 1)
+    for (let s = 1; s <= 6; s++) await mouse('mouseMoved', ca2.x + 80 * s / 6, ca2.y + 80 * s / 6, 1)
+    await mouse('mouseReleased', ca2.x + 80, ca2.y + 80, 0)
+    await sleep(250)
+    const groupMove = await evalIn(page, `(()=>({
+      a: parseFloat(document.querySelector(".block[data-seltest=a]").style.left),
+      b: parseFloat(document.querySelector(".block[data-seltest=b]").style.left),
+      hist: document.querySelectorAll("#history-list li:not(.muted)").length,
+      label: document.querySelector('#history-list li:last-child span:nth-child(2)').textContent
+    }))()`)
+    check('多选：拖一个整组位移（各 +80）', groupMove.a === aLeft0 + 80 && groupMove.b === bLeft0 + 80, JSON.stringify(groupMove))
+    check('多选：一条历史记录（标签含元素数）', groupMove.hist === histBeforeGroup + 1 && /2/.test(groupMove.label), JSON.stringify(groupMove))
+    const groupIntent = await evalIn(page, 'document.getElementById("intent-box").value')
+    check('多选：意图文本含组内两个元素', groupIntent.includes('右移 80px') && groupIntent.includes('、'), JSON.stringify(groupIntent))
+    // 撤销整组一步
+    await evalIn(page, 'document.getElementById("btn-undo").click()')
+    await sleep(200)
+    const groupUndo = await evalIn(page, `(()=>({
+      a: parseFloat(document.querySelector(".block[data-seltest=a]").style.left),
+      b: parseFloat(document.querySelector(".block[data-seltest=b]").style.left)
+    }))()`)
+    check('多选：撤销整组一步回位', groupUndo.a === aLeft0 && groupUndo.b === bLeft0, JSON.stringify(groupUndo))
+    await evalIn(page, 'document.getElementById("btn-redo").click()')
+    await sleep(200)
+    // Ctrl+再点 A：移出多选
+    const afterToggle = await ctrlClick(qa)
+    await sleep(150)
+    const toggleState = await evalIn(page, `(()=>({
+      total: document.querySelectorAll('.block.selected').length,
+      a: document.querySelector(".block[data-seltest=a]").classList.contains('selected'),
+      b: document.querySelector(".block[data-seltest=b]").classList.contains('selected')
+    }))()`)
+    check('多选：Ctrl+再点移出选中', afterToggle === 1 && toggleState.a === false && toggleState.b === true, JSON.stringify(toggleState))
+    // 点空白清空
+    await mouse('mouseMoved', 1050, 390, 0)
+    await mouse('mousePressed', 1050, 390, 1)
+    await mouse('mouseReleased', 1050, 390, 0)
+    await sleep(150)
+    const cleared = await evalIn(page, 'document.querySelectorAll(".block.selected").length')
+    check('多选：点空白处清空选择', cleared === 0, 'selected=' + cleared)
+  }
+
   const failed = results.filter(r => !r.ok)
   console.log('---')
   // 调试：pointer 事件流（最后 40 条）
   try {
-    const evts = await evalIn(page, '(window.__evts || []).filter(s => s[0] === "P" && (s.slice(0, 7) === "Pdown@" || s.slice(0, 5) === "Pup@")).join("\\n") + "\\n---MOVES-TAIL---\\n" + (window.__evts || []).slice(-12).join("\\n")')
+    const evts = await evalIn(page, '(window.__evts || []).filter(s => s.startsWith("DBG") || (s[0] === "P" && (s.slice(0, 7) === "Pdown@" || s.slice(0, 5) === "Pup@"))).join("\\n") + "\\n---MOVES-TAIL---\\n" + (window.__evts || []).slice(-12).join("\\n")')
     if (failed.length > 0) console.log('EVENT TAIL:\n' + evts)
   } catch {}
   console.log(`SMOKE ${failed.length === 0 ? 'ALL PASS' : failed.length + ' FAILED'} (${results.length - failed.length}/${results.length})`)

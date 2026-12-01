@@ -249,3 +249,34 @@ test('closing the wireframe tab frees the session snapshot', async () => {
   assert.equal(bg.calls.removedSession.includes('wireframe:5'), true)
   assert.equal(bg.sessionStore.has('wireframe:5'), false)
 })
+
+test('computeRects folds group entries (changes array) in one step', () => {
+  const initial = { 1: { x: 0, y: 0, w: 100, h: 40 }, 2: { x: 50, y: 60, w: 80, h: 30 } }
+  const history = [
+    { type: 'move', changes: [
+      { id: 1, from: { x: 0, y: 0, w: 100, h: 40 }, to: { x: 80, y: 80, w: 100, h: 40 } },
+      { id: 2, from: { x: 50, y: 60, w: 80, h: 30 }, to: { x: 130, y: 140, w: 80, h: 30 } }
+    ] }
+  ]
+  const rects = core.computeRects(history, 0, initial)
+  assert.equal(rects[1].x, 80)
+  assert.equal(rects[2].x, 130)
+  const undone = core.computeRects(history, -1, initial)
+  assert.equal(undone[1].x, 0)
+  assert.equal(undone[2].x, 50)
+})
+
+test('collectChanges reads group entry members for from-baseline', () => {
+  const history = [
+    { type: 'move', changes: [
+      { id: 1, from: { x: 0, y: 0, w: 100, h: 40 }, to: { x: 80, y: 80, w: 100, h: 40 } },
+      { id: 2, from: { x: 50, y: 60, w: 80, h: 30 }, to: { x: 130, y: 140, w: 80, h: 30 } }
+    ] }
+  ]
+  const rects = core.computeRects(history, 0, { 1: initial1(), 2: initial2() })
+  function initial1() { return { x: 0, y: 0, w: 100, h: 40 } }
+  function initial2() { return { x: 50, y: 60, w: 80, h: 30 } }
+  const { moveGroups } = core.collectChanges(history, rects)
+  assert.equal(moveGroups.length, 1)
+  assert.deepEqual(moveGroups[0].ids.sort(), [1, 2])
+})

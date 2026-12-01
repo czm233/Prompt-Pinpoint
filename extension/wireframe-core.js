@@ -26,7 +26,14 @@
   function collectChanges(history, currentRects) {
     const firstOf = new Map()
     for (const entry of history) {
-      if (!firstOf.has(entry.id)) firstOf.set(entry.id, entry)
+      // 组操作（多选整体移动）：一条历史带 changes 数组，每个成员独立记录 from
+      if (entry.changes) {
+        for (const c of entry.changes) {
+          if (!firstOf.has(c.id)) firstOf.set(c.id, c)
+        }
+      } else if (!firstOf.has(entry.id)) {
+        firstOf.set(entry.id, entry)
+      }
     }
     const moves = []
     const resizes = []
@@ -90,8 +97,13 @@
       rects[id] = { x: r.x, y: r.y, w: r.w, h: r.h }
     }
     for (let i = 0; i <= k && i < history.length; i++) {
-      const to = history[i].to
-      rects[history[i].id] = { x: to.x, y: to.y, w: to.w, h: to.h }
+      const e = history[i]
+      if (e.changes) {
+        for (const c of e.changes) rects[c.id] = { x: c.to.x, y: c.to.y, w: c.to.w, h: c.to.h }
+      } else {
+        const to = e.to
+        rects[e.id] = { x: to.x, y: to.y, w: to.w, h: to.h }
+      }
     }
     return rects
   }

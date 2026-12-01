@@ -133,7 +133,7 @@
       if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') continue
       if (isControl(child)) {
         if (sizeOk(child) && visible(child)) {
-          out.push({ el: child, depth })
+          out.push({ el: child, depth, tr: textRangeRect(child) })
           produced = true
           if (out.length >= MAX_BLOCKS) return true
         }
@@ -145,11 +145,11 @@
     const own = directText(el)
     const ok = sizeOk(el) && visible(el)
     if (own && ok) {
+      const tr = textRangeRect(el)
       if (produced) {
-        const tr = textRangeRect(el)
-        if (tr) out.push({ el, depth, rect: tr })
+        if (tr) out.push({ el, depth, rect: tr, tr })
       } else {
-        out.push({ el, depth })
+        out.push({ el, depth, tr })
       }
       produced = true
     } else if (!produced && ok) {
@@ -218,8 +218,29 @@
       const text = item.text !== undefined ? item.text :
         (displayText(el) || el.value || el.getAttribute('placeholder') ||
         (tag === 'img' ? el.getAttribute('alt') || '🖼' : ''))
-      block.textContent = text.slice(0, 40) || '　'
-      block.style.fontSize = Math.max(10, Math.min(15, r.height * 0.38)) + 'px'
+      // 文字镜像层：按原页面文字的精确位置与字体摆放，半透明模式下与原文字严丝合缝重叠
+      const probeWin = probe.contentDocument.defaultView
+      const cs = probeWin.getComputedStyle(el)
+      const mirror = document.createElement('span')
+      mirror.className = 'mirror'
+      mirror.textContent = text.slice(0, 40) || '　'
+      if (item.tr) {
+        mirror.style.left = (item.tr.x - r.x) + 'px'
+        mirror.style.top = (item.tr.y - r.y) + 'px'
+        const padL = parseFloat(cs.paddingLeft) || 0
+        const padR = parseFloat(cs.paddingRight) || 0
+        mirror.style.width = Math.max(10, el.clientWidth - padL - padR) + 'px'
+      } else {
+        mirror.style.left = '6px'
+        mirror.style.top = '2px'
+      }
+      mirror.style.fontSize = cs.fontSize
+      mirror.style.fontWeight = cs.fontWeight
+      mirror.style.fontFamily = cs.fontFamily
+      mirror.style.lineHeight = cs.lineHeight
+      mirror.style.letterSpacing = cs.letterSpacing
+      mirror.style.setProperty('--pc', cs.color)
+      block.appendChild(mirror)
       const chip = document.createElement('span')
       chip.className = 'tag-chip'
       chip.textContent = '#' + (i + 1) + ' ' + tag

@@ -267,6 +267,27 @@ async function main() {
   await sleep(150)
   const maskHigh = await maskAlphaAt()
   check('半透明：滑杆调蒙版浓度生效（0.9）', Math.abs(maskHigh - 0.9) < 0.01, 'mask=' + maskHigh)
+  // 文字重叠：镜像文字必须与原页面文字严丝合缝（±3px），否则出现"两个标题"重影
+  //（iframe 里 Range 返回 iframe 本地坐标，需加上 probe 在窗口里的偏移再比）
+  const overlapDelta = await evalIn(page, `(()=>{
+    const probe = document.getElementById('probe')
+    const pr = probe.getBoundingClientRect()
+    const probeDoc = probe.contentDocument
+    const h1 = probeDoc.querySelector('h1')
+    const range = probeDoc.createRange()
+    range.selectNodeContents(h1)
+    const t = range.getBoundingClientRect()
+    const m = document.querySelector('.block.tag-h1 .mirror').getBoundingClientRect()
+    return { dx: Math.abs(m.x - (t.x + pr.x)), dy: Math.abs(m.y - (t.y + pr.y)) }
+  })()`)
+  check('半透明：块文字与原页面文字重叠（±3px）', overlapDelta.dx < 3 && overlapDelta.dy < 3, JSON.stringify(overlapDelta))
+  const mirrorColor = await evalIn(page, `(()=>{
+    const probeDoc = document.getElementById('probe').contentDocument
+    const c = probeDoc.defaultView.getComputedStyle(probeDoc.querySelector('h1')).color
+    const m = getComputedStyle(document.querySelector('.block.tag-h1 .mirror')).color
+    return { original: c, mirror: m, same: c === m }
+  })()`)
+  check('半透明：镜像文字用原文字颜色', mirrorColor.same === true, JSON.stringify(mirrorColor))
   const overlayHit = await evalIn(page, `(()=>{
     const b = document.querySelector('.block.tag-h1')
     const r = b.getBoundingClientRect()

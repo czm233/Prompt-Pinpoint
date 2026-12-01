@@ -179,6 +179,14 @@ body.mode-overlay .canvas::before {
   max-width: 100%;
   white-space: nowrap;
 }
+/* 文字镜像层：按原页面位置/字体摆放；左右模式沿用线框配色，半透明模式用原文字颜色以完全重叠 */
+.block .mirror {
+  position: absolute;
+  pointer-events: none;
+  white-space: pre-wrap;
+  color: inherit;
+}
+body.mode-overlay .block .mirror { color: var(--pc, inherit); }
 /* 编号 chip 默认隐藏（body.hide-chips），顶栏「编号」按钮切换 */
 body.hide-chips .tag-chip { display: none; }
 .tool-btn.on { background: #2563eb; border-color: #2563eb; }

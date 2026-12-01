@@ -13,10 +13,15 @@ button{margin:12px;padding:8px 16px}
 .spacer{height:400px}
 .overlap-big{position:absolute;left:0;top:620px;width:400px;height:80px;padding:10px}
 .overlap-small{position:absolute;left:200px;top:640px;padding:8px 14px;margin:0}
+.mixed{padding:8px;font-size:14px}
+.pseudo-title{width:200px;height:28px;font-size:16px}
+.pseudo-title::before{content:"伪元素标题"}
 </style></head><body>
 <h1>Smoke Test Page</h1>
 <p>First paragraph with some text content here.</p>
 <button><span>Click me</span></button>
+<div class="mixed">栏目文字<a class="more-link" href="#">更多</a></div>
+<div class="pseudo-title"></div>
 <div class="spacer"></div>
 <div class="overlap-big">DOM 靠后的大容器，视觉覆盖小按钮</div>
 <button class="overlap-small">重叠小按钮</button>
@@ -114,9 +119,19 @@ async function main() {
 
   // 3. 抓取结果
   const blockCount = await evalIn(page, 'document.querySelectorAll(".block").length')
-  check('线框块抓取数量（预期 6：h1/p/button/overlap div/overlap button/p2）', blockCount === 6, 'got ' + blockCount)
+  check('线框块抓取数量（预期 9：h1/p/button/mixed文字/更多/pseudo/overlap div/overlap button/p2）', blockCount === 9, 'got ' + blockCount)
   const countText = await evalIn(page, 'document.getElementById("block-count").textContent')
-  check('画布头计数文案', /6/.test(String(countText)), countText)
+  check('画布头计数文案', /9/.test(String(countText)), countText)
+  // 混合容器（<div>栏目文字<a>更多</a></div>）与伪元素标题必须各有块（防回归：曾整块丢字）
+  const blockTexts = await evalIn(page, `(()=>{
+    return Array.from(document.querySelectorAll(".block")).map(b => {
+      const chip = b.querySelector(".tag-chip")
+      return b.textContent.replace(chip.textContent, "").trim()
+    })
+  })()`)
+  check('混合容器自有文字独立成块（"栏目文字"）', blockTexts.includes('栏目文字'), JSON.stringify(blockTexts))
+  check('混合容器内链接独立成块（"更多"）', blockTexts.includes('更多'))
+  check('伪元素 ::before content 成块（"伪元素标题"）', blockTexts.includes('伪元素标题'))
   const histEmpty = await evalIn(page, 'document.querySelector("#history-list li").textContent')
   check('空历史占位文案', histEmpty.includes('还没有操作') || /No changes/i.test(histEmpty), histEmpty)
   const chipText = await evalIn(page, 'document.querySelector(".block.tag-h1 .tag-chip").textContent')

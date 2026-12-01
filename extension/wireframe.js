@@ -89,10 +89,43 @@
   const CONTROL_TAGS = ['img', 'input', 'button', 'textarea', 'select']
   const isControl = (el) => CONTROL_TAGS.includes(el.tagName.toLowerCase())
 
-  // 深度优先抓取。容器不再因"带零散直接文本"而提前折叠成叶子——
-  // 真实组件库卡片（<div>零散文字<h3>…</h3><button>…</button><img/></div>）会因此把
-  // 内部按钮/图片全部吞进一个大块。新规则：控件直接成块，其余容器一律深入；
-  // 子树一个块都没产出、容器自身又有直接文本时，容器整体兜底成块（散文本不丢）。
+  // 量出容器"自己的那部分文字"的矩形（Range 只圈文本节点，不含子元素）
+  function textRangeRect(el) {
+    const doc = probe.contentDocument
+    const range = doc.createRange()
+    let started = false
+    for (const node of el.childNodes) {
+      if (node.nodeType === Node.TEXT_NODE && node.textContent.trim()) {
+        if (!started) { range.setStart(node, 0); started = true }
+        try { range.setEnd(node, node.textContent.length) } catch (e) { return null }
+      }
+    }
+    if (!started) return null
+    try {
+      const r = range.getBoundingClientRect()
+      return (r.width >= 10 && r.height >= 8) ? r : null
+    } catch (e) { return null }
+  }
+
+  // 伪元素文字（::before/::after content）不在 DOM 里，DOM 遍历看不到，单独读 computed style
+  function pseudoText(el) {
+    const win = probe.contentDocument.defaultView
+    for (const pseudo of ['::before', '::after']) {
+      let c = null
+      try { c = win.getComputedStyle(el, pseudo).content } catch (e) {}
+      if (typeof c === 'string' && c !== 'none' && c !== 'normal' && c !== '""' && c !== "''") {
+        const m = c.match(/^"(.*)"$/s)
+        if (m && m[1].trim()) return m[1]
+      }
+    }
+    return ''
+  }
+
+  // 深度优先抓取。目标：**每一个用户看得见的文字/控件都要有块**。
+  // 1) 控件直接成块；其余容器一律深入（卡片内部 button/img/h3 独立成块）。
+  // 2) 容器自己的直接文本：子树没产出时容器整体成块；子树有产出时用 Range
+  //    单独把文字部分量出来成块（<div>热门专题<a>更多</a></div> 不能丢字）。
+  // 3) 子树没产出也没文字时，读伪元素 content 兜底（组件库标题常用 ::before 渲染）。
   function collect(el, out, depth) {
     let produced = false
     for (const child of el.children) {
@@ -109,9 +142,19 @@
       if (collect(child, out, depth + 1)) produced = true
       if (out.length >= MAX_BLOCKS) return true
     }
-    if (!produced && directText(el) && sizeOk(el) && visible(el)) {
-      out.push({ el, depth })
+    const own = directText(el)
+    const ok = sizeOk(el) && visible(el)
+    if (own && ok) {
+      if (produced) {
+        const tr = textRangeRect(el)
+        if (tr) out.push({ el, depth, rect: tr })
+      } else {
+        out.push({ el, depth })
+      }
       produced = true
+    } else if (!produced && ok) {
+      const p = pseudoText(el)
+      if (p) out.push({ el, depth, text: p })
     }
     return produced
   }
@@ -163,16 +206,18 @@
     canvas.style.height = docH + 'px'
 
     found.forEach((item, i) => {
-      const r = item.el.getBoundingClientRect()
-      const tag = item.el.tagName.toLowerCase()
+      const el = item.el
+      const r = item.rect || el.getBoundingClientRect()
+      const tag = el.tagName.toLowerCase()
       const block = document.createElement('div')
       block.className = 'block tag-' + tag
       block.style.left = snap(r.x) + 'px'
       block.style.top = snap(r.y) + 'px'
       block.style.width = r.width + 'px'
       block.style.height = r.height + 'px'
-      const text = displayText(item.el) || item.el.value || item.el.getAttribute('placeholder') ||
-        (tag === 'img' ? item.el.getAttribute('alt') || '🖼' : '')
+      const text = item.text !== undefined ? item.text :
+        (displayText(el) || el.value || el.getAttribute('placeholder') ||
+        (tag === 'img' ? el.getAttribute('alt') || '🖼' : ''))
       block.textContent = text.slice(0, 40) || '　'
       block.style.fontSize = Math.max(10, Math.min(15, r.height * 0.38)) + 'px'
       const chip = document.createElement('span')
@@ -183,10 +228,10 @@
       const info = {
         id: i + 1,
         tag,
-        text: (displayText(item.el) || item.el.value || item.el.getAttribute('placeholder') || '').trim().slice(0, 40),
+        text: text.trim().slice(0, 40),
         rect: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) },
         depth: item.depth,
-        selector: roughSelector(item.el)
+        selector: roughSelector(el)
       }
       info.block = block
       bindBlock(block, info)

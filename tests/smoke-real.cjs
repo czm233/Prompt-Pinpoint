@@ -125,6 +125,40 @@ async function main() {
   })()`)
   check('多数块携带文本/alt 内容', hasText >= Math.floor(blockCount * 0.3), hasText + '/' + blockCount)
 
+  // 文字覆盖率：快照里每个可见文字（直接文本 + 伪元素 content）必须能在某块的文字里找到
+  //（用户验收标准：像「热门专题」这种标题不允许整块丢失）
+  const coverage = await evalIn(page, `(() => {
+    const probeDoc = document.getElementById('probe').contentDocument
+    const win = probeDoc.defaultView
+    const visible = (el) => { const s = win.getComputedStyle(el); return s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity) !== 0 }
+    const expected = []
+    for (const el of probeDoc.body.querySelectorAll('*')) {
+      if (el.tagName.toUpperCase() === 'SCRIPT' || el.tagName.toUpperCase() === 'STYLE') continue
+      if (!visible(el)) continue
+      const r = el.getBoundingClientRect()
+      if (r.width < 10 || r.height < 8) continue
+      let txt = ''
+      for (const n of el.childNodes) { if (n.nodeType === 3) txt += n.textContent }
+      txt = txt.trim()
+      if (txt) expected.push(txt.slice(0, 12))
+      for (const p of ['::before', '::after']) {
+        const c = win.getComputedStyle(el, p).content
+        if (typeof c === 'string' && c !== 'none' && c !== 'normal' && c !== '""') {
+          const m = c.match(/^"(.*)"$/s)
+          if (m && m[1].trim()) expected.push(m[1].trim().slice(0, 12))
+        }
+      }
+    }
+    const blocks = Array.from(document.querySelectorAll('.block')).map(b => {
+      const chip = b.querySelector('.tag-chip')
+      return b.textContent.replace(chip.textContent, '').trim()
+    })
+    const missing = expected.filter(t => !blocks.some(bt => bt.includes(t)))
+    return { expected: expected.length, blocks: blocks.length, missingCount: missing.length, missing: missing.slice(0, 8), coverage: expected.length ? (expected.length - missing.length) / expected.length : 1 }
+  })()`)
+  check('文字覆盖率 ≥90%（每个可见文字都有块）', coverage.coverage >= 0.9,
+    'expected=' + coverage.expected + ' blocks=' + coverage.blocks + ' missing=' + coverage.missingCount + ' sample=' + JSON.stringify(coverage.missing))
+
   const failed = results.filter(r => !r.ok)
   console.log('---')
   console.log(`SMOKE ${failed.length === 0 ? 'ALL PASS' : failed.length + ' FAILED'} (${results.length - failed.length}/${results.length})`)

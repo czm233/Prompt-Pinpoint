@@ -10,14 +10,16 @@
     <button id="btn-undo" class="tool-btn" disabled data-i18n="撤销">撤销</button>
     <button id="btn-redo" class="tool-btn" disabled data-i18n="重做">重做</button>
     <button id="btn-chips" class="tool-btn" data-i18n="编号">编号</button>
+    <button id="btn-mode-side" class="tool-btn on" data-i18n="左右">左右</button>
+    <button id="btn-mode-overlay" class="tool-btn" data-i18n="半透明">半透明</button>
     <span class="spacer"></span>
     <span id="capture-info" class="muted"></span>
     <button id="btn-copy" class="tool-btn primary" data-i18n="复制意图包">复制意图包</button>
   </header>
 
   <main class="layout">
-    <!-- 左：原页面快照（srcdoc 静态渲染，脚本被 sandbox+CSP 禁止） -->
-    <section class="panel">
+    <!-- 左：原页面快照（srcdoc 静态渲染，脚本被 sandbox+CSP 禁止）；半透明模式下 probe 移入画布下层 -->
+    <section class="panel panel-snapshot">
       <div class="panel-head" data-i18n="快照（修改前）">快照（修改前）</div>
       <div class="panel-scroll snapshot-scroll">
         <iframe id="probe" title="snapshot" sandbox="allow-same-origin"></iframe>

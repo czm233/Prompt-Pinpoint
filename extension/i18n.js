@@ -85,6 +85,8 @@
   "移": "Move",
   "快照加载失败，请回到原页面重新打开整页调整": "Snapshot lost. Open “Adjust full page” again from the source page.",
   "编号": "Labels",
+  "左右": "Split",
+  "半透明": "Overlay",
   "运行中": "Active",
   "未启动": "Inactive",
   "停止选择器": "Stop selector",

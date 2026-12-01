@@ -237,6 +237,63 @@ async function main() {
     check('跳转后 h1 保持初始位置（移动已被截断出历史）', h1Jump === b1.left, 'left=' + h1Jump)
   }
 
+  // 9. 半透明模式：快照垫底、线框半透明覆盖，切换后交互仍正常
+  await evalIn(page, 'document.getElementById("btn-mode-overlay").click()')
+  await sleep(200)
+  const overlayState = await evalIn(page, `(()=>{
+    const probe = document.getElementById('probe')
+    const vp = document.querySelector('.canvas-viewport')
+    const canvas = document.getElementById('canvas')
+    const probeRect = probe.getBoundingClientRect()
+    const canvasRect = canvas.getBoundingClientRect()
+    return {
+      bodyMode: document.body.classList.contains('mode-overlay'),
+      probeInViewport: vp.contains(probe) && probe.parentElement === vp,
+      aligned: Math.abs(probeRect.left - canvasRect.left) < 1 && Math.abs(probeRect.top - canvasRect.top) < 1,
+      canvasTransparent: getComputedStyle(canvas).backgroundColor === 'rgba(0, 0, 0, 0)',
+      sameWidth: Math.abs(probeRect.width - canvasRect.width) < 1
+    }
+  })()`)
+  check('半透明：模式类生效', overlayState.bodyMode === true)
+  check('半透明：快照移入画布滚动容器下层', overlayState.probeInViewport === true)
+  check('半透明：快照与画布左上角像素对齐', overlayState.aligned === true)
+  check('半透明：画布背景透明（露出原页面）', overlayState.canvasTransparent === true)
+  check('半透明：快照与画布等宽', overlayState.sameWidth === true, JSON.stringify(overlayState))
+  const overlayHit = await evalIn(page, `(()=>{
+    const b = document.querySelector('.block.tag-h1')
+    const r = b.getBoundingClientRect()
+    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b
+  })()`)
+  check('半透明：块仍可命中（线框层在原页面之上）', overlayHit === true)
+  // 半透明模式下拖拽仍写入历史
+  const histBeforeOverlayDrag = await evalIn(page, 'document.querySelectorAll("#history-list li:not(.muted)").length')
+  const h1LeftBefore = await evalIn(page, 'parseFloat(document.querySelector(".block.tag-h1").style.left)')
+  {
+    const c = await evalIn(page, '(()=>{const b=document.querySelector(".block.tag-h1");const r=b.getBoundingClientRect();return {x:r.x+r.width/2, y:r.y+r.height/2}})()')
+    await mouse('mouseMoved', c.x, c.y, 0)
+    await mouse('mousePressed', c.x, c.y, 1)
+    for (let s = 1; s <= 6; s++) await mouse('mouseMoved', c.x + 80 * s / 6, c.y + 80 * s / 6, 1)
+    await mouse('mouseReleased', c.x + 80, c.y + 80, 0)
+    await sleep(250)
+  }
+  const overlayDrag = await evalIn(page, `(()=>({
+    left: parseFloat(document.querySelector('.block.tag-h1').style.left),
+    hist: document.querySelectorAll("#history-list li:not(.muted)").length
+  }))()`)
+  check('半透明：拖拽生效且入历史', overlayDrag.left === h1LeftBefore + 80 && overlayDrag.hist === histBeforeOverlayDrag + 1, JSON.stringify(overlayDrag))
+  // 切回左右模式
+  await evalIn(page, 'document.getElementById("btn-mode-side").click()')
+  await sleep(200)
+  const backSide = await evalIn(page, `(()=>{
+    const probe = document.getElementById('probe')
+    return {
+      bodyMode: document.body.classList.contains('mode-overlay'),
+      probeHome: !!probe.closest('.snapshot-scroll'),
+      sideOn: document.getElementById('btn-mode-side').classList.contains('on')
+    }
+  })()`)
+  check('切回左右：快照回原面板、高亮正确', backSide.bodyMode === false && backSide.probeHome === true && backSide.sideOn === true, JSON.stringify(backSide))
+
   const failed = results.filter(r => !r.ok)
   console.log('---')
   // 调试：pointer 事件流（最后 40 条）

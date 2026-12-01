@@ -360,6 +360,7 @@
     if (right > canvasW) {
       canvasW = right
       canvas.style.width = right + 'px'
+      if (document.body.classList.contains('mode-overlay')) probe.style.width = right + 'px'
     }
     const bottom = ny + nh
     const canvasH = parseFloat(canvas.style.height) || 0
@@ -544,6 +545,27 @@
     const hidden = document.body.classList.toggle('hide-chips')
     btnChips.classList.toggle('on', !hidden)
   })
+
+  // 显示模式：左右（快照 | 线框并排）/ 半透明（快照垫底，线框半透明覆盖其上，同容器滚动天然同步）
+  const btnModeSide = document.getElementById('btn-mode-side')
+  const btnModeOverlay = document.getElementById('btn-mode-overlay')
+  const snapshotScroll = document.querySelector('.snapshot-scroll')
+  const canvasViewport = document.querySelector('.canvas-viewport')
+
+  function setMode(overlay) {
+    document.body.classList.toggle('mode-overlay', overlay)
+    btnModeSide.classList.toggle('on', !overlay)
+    btnModeOverlay.classList.toggle('on', overlay)
+    if (overlay) {
+      canvasViewport.insertBefore(probe, canvas)
+      probe.style.width = canvasW + 'px'
+    } else {
+      snapshotScroll.appendChild(probe)
+      probe.style.width = snapData.viewport.w + 'px'
+    }
+  }
+  btnModeSide.addEventListener('click', () => setMode(false))
+  btnModeOverlay.addEventListener('click', () => setMode(true))
 
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {

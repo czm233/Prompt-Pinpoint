@@ -86,6 +86,29 @@ body {
   min-height: 100%;
 }
 
+/* 半透明模式：快照垫底、线框半透明覆盖，同一滚动容器内像素对齐 */
+body.mode-overlay .panel-snapshot { display: none; }
+body.mode-overlay .canvas-viewport { background: none; }
+body.mode-overlay #probe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+}
+body.mode-overlay .canvas { z-index: 1; background: transparent; }
+body.mode-overlay .block { background: rgba(30, 41, 59, 0.25); border-color: rgba(148, 163, 184, 0.6); }
+body.mode-overlay .block.tag-h1, body.mode-overlay .block.tag-h2, body.mode-overlay .block.tag-h3 {
+  background: rgba(37, 99, 235, 0.12);
+  border-color: rgba(96, 165, 250, 0.55);
+}
+body.mode-overlay .block.tag-button { background: rgba(245, 158, 11, 0.12); border-color: rgba(251, 191, 36, 0.55); }
+body.mode-overlay .block.tag-input, body.mode-overlay .block.tag-textarea {
+  background: rgba(22, 163, 74, 0.1);
+  border-color: rgba(74, 222, 128, 0.5);
+}
+body.mode-overlay .block.tag-img { background: rgba(124, 58, 237, 0.12); border-color: rgba(167, 139, 250, 0.5); }
+body.mode-overlay .block.tag-a { background: rgba(14, 165, 233, 0.1); border-color: rgba(56, 189, 248, 0.5); }
+
 /* 线框块（平移自原型，交互参考）；块内文字跟原页面习惯靠左 */
 .block {
   position: absolute;

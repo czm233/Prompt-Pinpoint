@@ -124,15 +124,43 @@
   }
 
   // 深度优先抓取。目标：**每一个用户看得见的文字/控件都要有块**。
-  // 1) 控件直接成块；其余容器一律深入（卡片内部 button/img/h3 独立成块）。
-  // 2) 容器自己的直接文本：子树没产出时容器整体成块；子树有产出时用 Range
+  // 1) 链接是原子单位：<a> 整卡一个块（文字取内部第一个文字叶子，放精确位置），
+  //    内部的按钮/图片/输入框保留独立块，其余文字碎块不再产生（卡片标题重影的根源）。
+  // 2) 控件直接成块；其余容器一律深入（卡片内部 h3/p 独立成块）。
+  // 3) 容器自己的直接文本：子树没产出时容器整体成块；子树有产出时用 Range
   //    单独把文字部分量出来成块（<div>热门专题<a>更多</a></div> 不能丢字）。
-  // 3) 子树没产出也没文字时，读伪元素 content 兜底（组件库标题常用 ::before 渲染）。
+  // 4) 子树没产出也没文字时，读伪元素 content 兜底（组件库标题常用 ::before 渲染）。
+  function firstTextLeaf(el) {
+    for (const c of el.children) {
+      if (directText(c) && sizeOk(c)) return c
+      const deep = firstTextLeaf(c)
+      if (deep) return deep
+    }
+    return null
+  }
+
   function collect(el, out, depth, ownDone) {
     let produced = false
     for (const child of el.children) {
       const tag = child.tagName.toUpperCase()
       if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') continue
+      if (tag === 'A') {
+        if (sizeOk(child) && visible(child)) {
+          const leaf = firstTextLeaf(child)
+          const tr = leaf ? textRangeRect(leaf) : null
+          const text = leaf ? directText(leaf) : directText(child)
+          out.push({ el: child, depth, tr, rect: tr || undefined, text: text || undefined, fontEl: leaf || child })
+          produced = true
+          if (out.length >= MAX_BLOCKS) return true
+          // 卡片里的控件保留独立块（GO 按钮/图片/输入框），文字统一由链接块承载
+          for (const c of child.querySelectorAll('button,input,textarea,select,img')) {
+            if (!sizeOk(c) || !visible(c)) continue
+            out.push({ el: c, depth: depth + 1, tr: textRangeRect(c) })
+            if (out.length >= MAX_BLOCKS) return true
+          }
+        }
+        continue
+      }
       if (isControl(child)) {
         if (sizeOk(child) && visible(child)) {
           out.push({ el: child, depth, tr: textRangeRect(child) })
@@ -219,7 +247,7 @@
       else text = el.value || el.getAttribute('placeholder') || ''
       // 文字镜像层：按原页面文字的精确位置与字体摆放，半透明模式下与原文字严丝合缝重叠
       const probeWin = probe.contentDocument.defaultView
-      const cs = probeWin.getComputedStyle(el)
+      const cs = probeWin.getComputedStyle(item.fontEl || el)
       const mirror = document.createElement('span')
       mirror.className = 'mirror'
       mirror.textContent = text.slice(0, 40) || '　'

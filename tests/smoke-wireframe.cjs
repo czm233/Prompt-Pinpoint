@@ -21,6 +21,7 @@ button{margin:12px;padding:8px 16px}
 <p>First paragraph with some text content here.</p>
 <button><span>Click me</span></button>
 <div class="mixed">栏目文字<a class="more-link" href="#">更多</a></div>
+<a class="card" href="#"><span class="card-title">卡片标题</span><button class="card-go">GO</button></a>
 <div class="pseudo-title"></div>
 <div class="spacer"></div>
 <div class="overlap-big">DOM 靠后的大容器，视觉覆盖小按钮</div>
@@ -120,9 +121,9 @@ async function main() {
 
   // 3. 抓取结果
   const blockCount = await evalIn(page, 'document.querySelectorAll(".block").length')
-  check('线框块抓取数量（预期 10：h1/p/button/span/mixed文字/更多/pseudo/overlap div/overlap button/p2）', blockCount === 10, 'got ' + blockCount)
+  check('线框块抓取数量（预期 12：h1/p/button/span/mixed文字/更多/卡片a/卡片GO/pseudo/overlap div/overlap button/p2）', blockCount === 12, 'got ' + blockCount)
   const countText = await evalIn(page, 'document.getElementById("block-count").textContent')
-  check('画布头计数文案', /10/.test(String(countText)), countText)
+  check('画布头计数文案', /12/.test(String(countText)), countText)
   // 混合容器（<div>栏目文字<a>更多</a></div>）与伪元素标题必须各有块（防回归：曾整块丢字）
   const blockTexts = await evalIn(page, `(()=>{
     return Array.from(document.querySelectorAll(".block")).map(b => {
@@ -151,6 +152,13 @@ async function main() {
   check('button 内层 span 文字独立成块（"Click me"）', spanTexts.includes('Click me'), JSON.stringify(spanTexts))
   const btnDup = await evalIn(page, `(()=>{return Array.from(document.querySelectorAll(".block.tag-button")).some(x=>x.textContent.includes("Click me"))})()`)
   check('按钮框不再重复内层文字（无重影）', btnDup === false)
+  // 原子链接：卡片 <a> 整体一个块（标题文字在精确位置），内部 GO 按钮独立成块，标题 span 不再产生碎块
+  const cardBlock = await evalIn(page, `(()=>{const b=Array.from(document.querySelectorAll('.block.tag-a')).find(x=>x.textContent.includes('卡片标题'));if(!b)return null;const c=b.querySelector('.tag-chip');return {text:b.textContent.replace(c.textContent,'').trim(), cls:b.className}})()`)
+  check('原子链接：卡片 a 块承载标题文字', !!(cardBlock && cardBlock.text === '卡片标题'), JSON.stringify(cardBlock))
+  const cardSpanDup = await evalIn(page, `(()=>{return Array.from(document.querySelectorAll('.block.tag-span')).some(x=>x.textContent.includes('卡片标题'))})()`)
+  check('原子链接：卡片标题 span 不再产生碎块', cardSpanDup === false)
+  const cardGo = await evalIn(page, `(()=>{const b=Array.from(document.querySelectorAll('.block.tag-button')).find(x=>x.textContent.includes('GO'));return !!b})()`)
+  check('原子链接：卡片内 GO 按钮保留独立块', cardGo === true)
   // 视觉重叠（DOM 靠后的大容器 vs 小按钮）：小块必须浮在上层可点可拖（防回归：曾按 DOM 序渲染导致大块盖小块）
   const overlapHit = await evalIn(page, `(()=>{
     const small = Array.from(document.querySelectorAll(".block.tag-button")).find(b => b.textContent.includes("重叠小按钮"))

@@ -159,6 +159,16 @@ async function main() {
   check('原子链接：卡片标题 span 不再产生碎块', cardSpanDup === false)
   const cardGo = await evalIn(page, `(()=>{const b=Array.from(document.querySelectorAll('.block.tag-button')).find(x=>x.textContent.includes('GO'));return !!b})()`)
   check('原子链接：卡片内 GO 按钮保留独立块', cardGo === true)
+  // 卡片块的尺寸 = 整个 <a>（不是标题文字的小块）
+  const cardRect = await evalIn(page, `(()=>{
+    const probeDoc = document.getElementById('probe').contentDocument
+    const a = probeDoc.querySelector('a.card')
+    const ra = a.getBoundingClientRect()
+    const b = Array.from(document.querySelectorAll('.block.tag-a')).find(x=>x.textContent.includes('卡片标题'))
+    const rb = b.getBoundingClientRect()
+    return { aW: Math.round(ra.width), bW: Math.round(rb.width), aH: Math.round(ra.height), bH: Math.round(rb.height) }
+  })()`)
+  check('原子链接：卡片块尺寸=整个卡片', Math.abs(cardRect.aW - cardRect.bW) < 2 && Math.abs(cardRect.aH - cardRect.bH) < 2, JSON.stringify(cardRect))
   // 视觉重叠（DOM 靠后的大容器 vs 小按钮）：小块必须浮在上层可点可拖（防回归：曾按 DOM 序渲染导致大块盖小块）
   const overlapHit = await evalIn(page, `(()=>{
     const small = Array.from(document.querySelectorAll(".block.tag-button")).find(b => b.textContent.includes("重叠小按钮"))

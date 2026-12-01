@@ -117,7 +117,8 @@
       try { c = win.getComputedStyle(el, pseudo).content } catch (e) {}
       if (typeof c === 'string' && c !== 'none' && c !== 'normal' && c !== '""' && c !== "''") {
         const m = c.match(/^"(.*)"$/s)
-        if (m && m[1].trim()) return m[1]
+        // 单字符内容基本是图标字体（iconfont），不属于文字块
+        if (m && m[1].trim().length >= 2) return m[1]
       }
     }
     return ''
@@ -147,9 +148,10 @@
       if (tag === 'A') {
         if (sizeOk(child) && visible(child)) {
           const leaf = firstTextLeaf(child)
-          const tr = leaf ? textRangeRect(leaf) : null
+          // 框 = 整个 <a>（卡片大小）；文字 = 内部第一个文字叶子，镜像到它的精确位置
+          const tr = leaf ? textRangeRect(leaf) : textRangeRect(child)
           const text = leaf ? directText(leaf) : directText(child)
-          out.push({ el: child, depth, tr, rect: tr || undefined, text: text || undefined, fontEl: leaf || child })
+          out.push({ el: child, depth, tr, text: text || undefined, fontEl: leaf || child })
           produced = true
           if (out.length >= MAX_BLOCKS) return true
           // 卡片里的控件保留独立块（GO 按钮/图片/输入框），文字统一由链接块承载

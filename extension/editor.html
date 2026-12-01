@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title data-i18n="编辑截图">Edit screenshot</title>
+  <link rel="stylesheet" href="editor.css">
+</head>
+<body>
+  <header class="bar">
+    <button id="btn-undo" class="tool" disabled data-i18n="撤销">Undo</button>
+    <span class="spacer"></span>
+    <button id="btn-copy" class="tool primary" data-i18n="复制">Copy</button>
+  </header>
+
+  <main id="stage" class="stage">
+    <canvas id="canvas"></canvas>
+  </main>
+
+  <p id="status" class="status" role="alert"></p>
+
+  <script src="editor-core.js"></script>
+  <script src="i18n.js"></script>
+  <script src="editor.js"></script>
+</body>
+</html>

@@ -32,6 +32,7 @@
         background:#fff;color:#1e293b;border:1px solid #e2e8f0;border-radius:12px;
         box-shadow:0 12px 36px #0f172a33;overflow:hidden;pointer-events:none;
         font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+      .card.editable { pointer-events:auto; cursor:pointer; }
       img { display:block;width:100%;max-height:180px;object-fit:contain;background:#f1f5f9; }
       .status { display:flex;align-items:flex-start;gap:8px;padding:10px 12px; }
       .text { flex:1;overflow-wrap:anywhere; }
@@ -40,10 +41,21 @@
       .flash { position:absolute;inset:0;background:white;pointer-events:none; }
     `
     shadow.append(style)
+    const editable = message.success && message.dataUrl?.startsWith('data:image/png;base64,')
     const card = document.createElement('section')
     card.className = 'card'
     card.setAttribute('aria-label', message.success ? PinpointI18n.t('截图已复制') : PinpointI18n.t('截图失败'))
-    if (message.success && message.dataUrl?.startsWith('data:image/png;base64,')) {
+    if (editable) {
+      card.classList.add('editable')
+      card.title = PinpointI18n.t('编辑截图')
+      card.addEventListener('pointerdown', event => event.stopPropagation())
+      card.addEventListener('click', (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        if (currentRevision !== revision) return
+        remove()
+        chrome.runtime.sendMessage({ type: 'OPEN_SCREENSHOT_EDITOR', dataUrl: message.dataUrl }).catch(() => {})
+      })
       const image = document.createElement('img')
       image.src = message.dataUrl
       image.alt = PinpointI18n.t('刚刚截取的页面')
@@ -60,16 +72,24 @@
     shadow.append(card)
     document.documentElement.append(host)
 
-    function scheduleDismiss() {
+    // 缩略图可点开编辑，需要停够时间让人点到；鼠标停在卡片上时暂停计时。
+    function scheduleDismiss(delay = editable ? 4000 : message.success ? 1000 : 8000) {
       if (currentRevision !== revision) return
       clearTimeout(dismissTimer)
-      // 错误保留更长时间，成功提示始终在一秒后淡出。
+      // 错误保留更长时间，成功提示自动淡出。
       dismissTimer = setTimeout(() => {
         if (currentRevision !== revision) return
         if (reducedMotion) return remove()
         card.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 180, fill: 'forwards' })
         fadeTimer = setTimeout(() => { if (currentRevision === revision) remove() }, 180)
-      }, message.success ? 1000 : 8000)
+      }, delay)
+    }
+    if (editable) {
+      card.addEventListener('pointerenter', () => {
+        clearTimeout(dismissTimer)
+        card.getAnimations().forEach(animation => animation.cancel())
+      })
+      card.addEventListener('pointerleave', () => scheduleDismiss(2000))
     }
     if (!reducedMotion) {
       card.animate([{ opacity: 0, transform: 'translateY(-8px)' }, { opacity: 1, transform: 'translateY(0)' }], { duration: 180, easing: 'ease-out' })

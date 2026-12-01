@@ -173,7 +173,7 @@ function setupBackground() {
         return [{ result: true }]
       }
     },
-    windows: { create: async () => ({ id: 8 }), remove: async () => {} }
+    windows: { create: async () => ({ id: 8 }), remove: async () => {}, update: async () => {}, onRemoved: { addListener() {} } }
   }
   let installHandler = null
   const context = vm.createContext({

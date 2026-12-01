@@ -22,6 +22,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     captureScreenshot(sender.tab).then(() => sendResponse({ done: true }))
     return true
   }
+  if (message.type === 'OPEN_SCREENSHOT_EDITOR' && sender.tab) {
+    openScreenshotEditor(sender.tab, message.dataUrl).catch(() => {})
+    sendResponse({ opening: true })
+    return true
+  }
   if (message.type === 'TOGGLE_SELECTOR') {
     toggleSelector(message.tabId || sender.tab?.id)
     sendResponse({ success: true })
@@ -235,6 +240,41 @@ async function copyScreenshot(tabId, dataUrl) {
   }
 }
 
+/* ---------- 截图编辑窗：点提示缩略图后在截图上画红框 ---------- */
+
+let editorJob = null // { dataUrl, tabId, windowId }
+
+async function openScreenshotEditor(tab, dataUrl) {
+  if (!tab || !tab.id) return
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png;base64,')) return
+  await PinpointI18n.ready
+  if (editorJob) await chrome.windows.remove(editorJob.windowId).catch(() => {})
+  const created = await chrome.windows.create({
+    url: 'editor.html', type: 'popup', width: 960, height: 700, focused: true
+  })
+  if (!created || !created.id) return
+  editorJob = { dataUrl, tabId: tab.id, windowId: created.id }
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.target !== 'screenshot-editor' || !editorJob ||
+      sender.url !== chrome.runtime.getURL('editor.html')) return false
+  if (message.type === 'READY') {
+    sendResponse({ dataUrl: editorJob.dataUrl })
+  } else if (message.type === 'DONE') {
+    const job = editorJob
+    editorJob = null
+    chrome.windows.remove(job.windowId).catch(() => {})
+    screenshotFeedback(job.tabId, true, '', message.dataUrl).catch(() => {})
+    sendResponse({ ok: true })
+  }
+  return false
+})
+
+chrome.windows.onRemoved.addListener((windowId) => {
+  if (editorJob && editorJob.windowId === windowId) editorJob = null
+})
+
 async function captureScreenshot(tab) {
   // 防止长按快捷键并发写入剪贴板或超过 Chrome 截图频率限制。
   if (screenshotBusy || Date.now() - lastScreenshotAt < 600) return
@@ -390,6 +430,11 @@ async function ensureContentScriptInjected(tabId) {
 chrome.tabs.onRemoved.addListener((tabId) => {
   tabStates.delete(tabId)
   chrome.storage.local.remove([`active_${tabId}`, `count_${tabId}`])
+  // 源页面关掉，截图编辑窗也一起关，避免它留在无对应页面的状态。
+  if (editorJob && editorJob.tabId === tabId) {
+    chrome.windows.remove(editorJob.windowId).catch(() => {})
+    editorJob = null
+  }
   // 整页调整标签页关闭：该源页面没有其他线框标签页时，清掉快照（session 配额有限）。
   const srcTabId = wireframeTabs.get(tabId)
   if (srcTabId !== undefined) {

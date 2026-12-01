@@ -190,6 +190,19 @@ body.mode-overlay .block .mirror { color: var(--pc, inherit); }
 body.hide-chips .tag-chip { display: none; }
 .tool-btn.on { background: #2563eb; border-color: #2563eb; }
 
+/* 识别错误右键菜单 */
+.ctx-menu {
+  position: fixed;
+  z-index: 50;
+  display: none;
+  background: #1e293b;
+  border: 1px solid #475569;
+  border-radius: 8px;
+  padding: 6px;
+}
+.ctx-menu.open { display: block; }
+.ctx-menu .tool-btn { display: block; width: 100%; }
+
 /* 右侧栏 */
 .side {
   width: 300px;

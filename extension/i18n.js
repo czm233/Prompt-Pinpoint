@@ -87,6 +87,8 @@
   "编号": "Labels",
   "左右": "Split",
   "半透明": "Overlay",
+  "复制识别报告": "Copy error report",
+  "识别报告已复制": "Error report copied",
   "运行中": "Active",
   "未启动": "Inactive",
   "停止选择器": "Stop selector",

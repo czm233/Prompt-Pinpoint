@@ -36,6 +36,7 @@ const SNAPSHOT = {
 const CHROME_MOCK = `(function() {
   if (window.chrome && window.chrome.runtime) return
   window.__evts = []
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText: (t) => { (window.__clip = window.__clip || []).push(t); return Promise.resolve() } }, configurable: true })
   for (const type of ['pointerdown', 'pointermove', 'pointerup']) {
     window.addEventListener(type, (e) => {
       if (window.__evts.length < 3000) {
@@ -423,6 +424,31 @@ async function main() {
   await sleep(150)
   const syncFromCanvas = await evalIn(page, 'document.querySelector(".snapshot-scroll").scrollTop')
   check('滚动同步：滚画布快照跟随（500）', syncFromCanvas === 500, 'scrollTop=' + syncFromCanvas)
+
+  // 12. 纠错：右键块 → 复制识别报告（含原始 HTML + 抓取诊断）；意图包带诊断
+  const report = await evalIn(page, `(async () => {
+    const b = document.querySelector('.block[data-seltest=a]') || document.querySelector('.block')
+    const r = b.getBoundingClientRect()
+    b.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.x + 4, clientY: r.y + 4 }))
+    await new Promise(r => setTimeout(r, 100))
+    const open = document.getElementById('ctx-menu').classList.contains('open')
+    document.getElementById('ctx-report').click()
+    await new Promise(r => setTimeout(r, 200))
+    const clips = window.__clip || []
+    let parsed = null
+    try { parsed = JSON.parse(clips[clips.length - 1]) } catch {}
+    return { open, clips: clips.length, parsed }
+  })()`)
+  check('纠错：右键块弹出识别菜单', report.open === true)
+  check('纠错：报告复制成功且含块信息/原始HTML/抓取诊断',
+    !!(report.parsed && report.parsed.block && report.parsed.block.selector &&
+       report.parsed.original && report.parsed.original.outerHTML &&
+       report.parsed.capture && typeof report.parsed.capture.truncated === 'boolean'),
+    JSON.stringify(report.parsed).slice(0, 140))
+  await evalIn(page, 'document.getElementById("btn-copy").click()')
+  await sleep(800)
+  const intentDiag = await evalIn(page, `(()=>{const c=window.__clip||[];const p=JSON.parse(c[c.length-1]);return p.diagnostics})()`)
+  check('纠错：意图包带抓取诊断（未截断）', !!(intentDiag && typeof intentDiag.blocks === 'number' && intentDiag.truncated === false), JSON.stringify(intentDiag))
 
   const failed = results.filter(r => !r.ok)
   console.log('---')

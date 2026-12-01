@@ -17,7 +17,7 @@
   const btnCopy = document.getElementById('btn-copy')
   const btnChips = document.getElementById('btn-chips')
 
-  const MAX_BLOCKS = 600
+  const MAX_BLOCKS = 1200
   const EDGE = 6 // 靠近块边缘 6px 内按住 = 改大小，其余 = 移动
 
   let elements = []   // { id, tag, text, rect, depth, selector, block }
@@ -26,6 +26,7 @@
   let selectedBlock = null
   const selection = new Set()
   let drag = null
+  let captureDiag = null
   let snapshotMeta = null
   let canvasW = 1440
 
@@ -188,8 +189,10 @@
 
   function capture() {
     const doc = probe.contentDocument
+    const captureStart = performance.now()
     const found = []
     collect(doc.body, found, 1)
+    let pseudoBlocks = 0
 
     canvas.innerHTML = ''
     elements = []
@@ -251,9 +254,19 @@
         selector: roughSelector(el)
       }
       info.block = block
+      info.el = el
       bindBlock(block, info)
       elements.push(info)
+      if (item.text !== undefined) pseudoBlocks++
     })
+
+    captureDiag = {
+      blocks: elements.length,
+      found: found.length,
+      truncated: found.length >= MAX_BLOCKS,
+      pseudoBlocks,
+      ms: Math.round(performance.now() - captureStart)
+    }
 
     // 渲染层级与编号解耦：按面积降序垫底——大块在下、小块浮上层。
     // 视觉重叠时小块永远可点可拖（编号仍按 DOM 抓取序，刷新重开保持一致）。
@@ -294,6 +307,7 @@
     })
 
     block.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return
       // Ctrl/Cmd/Shift + 点击：加入/移出多选，不进入拖拽（框图工具习惯）
       if (e.ctrlKey || e.metaKey || e.shiftKey) {
         select(block, true)
@@ -582,6 +596,8 @@
         }
       })
 
+      pack.diagnostics = captureDiag
+
       await navigator.clipboard.writeText(JSON.stringify(pack, null, 2))
 
       const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, '')
@@ -611,6 +627,59 @@
     button.textContent = text
     setTimeout(() => { button.textContent = original }, 2000)
   }
+
+  function flashText(el, text) {
+    const original = el.textContent
+    el.textContent = text
+    setTimeout(() => { el.textContent = original }, 2000)
+  }
+
+  /* ---------- 纠错：右键块 → 复制识别报告 ---------- */
+
+  function buildErrorReport(info) {
+    const el = info.el
+    const cs = probe.contentDocument.defaultView.getComputedStyle(el)
+    const r = el.getBoundingClientRect()
+    return {
+      type: 'wireframe-error-report',
+      page: { url: snapshotMeta.url, title: snapshotMeta.title, viewport: snapshotMeta.viewport, capturedAt: snapshotMeta.capturedAt },
+      block: { id: info.id, tag: info.tag, text: info.text, rect: info.rect, depth: info.depth, selector: info.selector },
+      original: {
+        outerHTML: (el.outerHTML || '').slice(0, 2000),
+        rect: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) },
+        style: { fontSize: cs.fontSize, fontWeight: cs.fontWeight, lineHeight: cs.lineHeight, color: cs.color, display: cs.display, position: cs.position }
+      },
+      capture: captureDiag,
+      historyOps: history.length
+    }
+  }
+
+  const ctxMenu = document.getElementById('ctx-menu')
+  let ctxTarget = null
+  canvas.addEventListener('contextmenu', (e) => {
+    const b = e.target.closest('.block')
+    if (!b) return
+    e.preventDefault()
+    ctxTarget = b
+    ctxMenu.style.left = e.clientX + 'px'
+    ctxMenu.style.top = e.clientY + 'px'
+    ctxMenu.classList.add('open')
+  })
+  document.getElementById('ctx-report').addEventListener('click', async () => {
+    ctxMenu.classList.remove('open')
+    if (!ctxTarget) return
+    const info = elements.find(el => el.block === ctxTarget)
+    if (!info) return
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(buildErrorReport(info), null, 2))
+      flashText(captureInfo, t('识别报告已复制'))
+    } catch (err) {
+      flashText(captureInfo, t('复制失败：{error}', { error: err.message || err }))
+    }
+  })
+  document.addEventListener('pointerdown', (e) => {
+    if (!ctxMenu.contains(e.target)) ctxMenu.classList.remove('open')
+  }, true)
 
   function doubleRaf() {
     return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
@@ -665,6 +734,9 @@
   }
   snapshotScroll.addEventListener('scroll', () => syncScrollFrom(snapshotScroll, canvasViewport))
   canvasViewport.addEventListener('scroll', () => syncScrollFrom(canvasViewport, snapshotScroll))
+  // 滚动时收起右键识别菜单（菜单位置是固定定位，会飘）
+  snapshotScroll.addEventListener('scroll', () => ctxMenu.classList.remove('open'))
+  canvasViewport.addEventListener('scroll', () => ctxMenu.classList.remove('open'))
 
   // 蒙版浓度滑杆（仅半透明模式可见）：0.1–0.9，默认 0.6
   const ovAlpha = document.getElementById('ov-alpha')

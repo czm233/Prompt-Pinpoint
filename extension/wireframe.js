@@ -567,10 +567,10 @@
   btnModeSide.addEventListener('click', () => setMode(false))
   btnModeOverlay.addEventListener('click', () => setMode(true))
 
-  // 半透明浓度滑杆（仅半透明模式可见）：0.2–0.9，默认 0.5
+  // 蒙版浓度滑杆（仅半透明模式可见）：0.1–0.9，默认 0.6
   const ovAlpha = document.getElementById('ov-alpha')
   ovAlpha.addEventListener('input', () => {
-    document.body.style.setProperty('--ov', ovAlpha.value / 100)
+    document.body.style.setProperty('--mask', ovAlpha.value / 100)
   })
 
   document.addEventListener('keydown', (e) => {

@@ -103,20 +103,14 @@ body.mode-overlay #probe {
   z-index: 0;
 }
 body.mode-overlay .canvas { z-index: 1; background: transparent; }
-/* 半透明浓度可调（顶栏滑杆）：--ov 为块填充浓度 0.2–0.9 */
-body.mode-overlay { --ov: 0.5; }
-body.mode-overlay .block { background: rgba(30, 41, 59, var(--ov)); border-color: rgba(148, 163, 184, calc(0.3 + var(--ov) * 0.55)); }
-body.mode-overlay .block.tag-h1, body.mode-overlay .block.tag-h2, body.mode-overlay .block.tag-h3 {
-  background: rgba(37, 99, 235, calc(var(--ov) * 0.55));
-  border-color: rgba(96, 165, 250, calc(0.3 + var(--ov) * 0.5));
+/* 蒙版浓度可调（顶栏滑杆）：--mask 为整页蒙版浓度 0.1–0.9，线框块以正常配色画在蒙版上 */
+body.mode-overlay { --mask: 0.6; }
+body.mode-overlay .canvas::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: rgba(30, 41, 59, var(--mask));
 }
-body.mode-overlay .block.tag-button { background: rgba(245, 158, 11, calc(var(--ov) * 0.55)); border-color: rgba(251, 191, 36, calc(0.3 + var(--ov) * 0.5)); }
-body.mode-overlay .block.tag-input, body.mode-overlay .block.tag-textarea {
-  background: rgba(22, 163, 74, calc(var(--ov) * 0.45));
-  border-color: rgba(74, 222, 128, calc(0.3 + var(--ov) * 0.45));
-}
-body.mode-overlay .block.tag-img { background: rgba(124, 58, 237, calc(var(--ov) * 0.5)); border-color: rgba(167, 139, 250, calc(0.3 + var(--ov) * 0.45)); }
-body.mode-overlay .block.tag-a { background: rgba(14, 165, 233, calc(var(--ov) * 0.45)); border-color: rgba(56, 189, 248, calc(0.3 + var(--ov) * 0.45)); }
 
 /* 线框块（平移自原型，交互参考）；块内文字跟原页面习惯靠左 */
 .block {

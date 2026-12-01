@@ -259,14 +259,14 @@ async function main() {
   check('半透明：快照与画布左上角像素对齐', overlayState.aligned === true)
   check('半透明：画布背景透明（露出原页面）', overlayState.canvasTransparent === true)
   check('半透明：快照与画布等宽', overlayState.sameWidth === true, JSON.stringify(overlayState))
-  // 浓度滑杆：默认 0.5，拉到 0.9 块填充变浓，切回左右隐藏
-  const alphaAt = () => evalIn(page, `(()=>{const b=Array.from(document.querySelectorAll('.block')).find(x=>x.classList.contains('tag-div'));const m=getComputedStyle(b).backgroundColor.match(/([\\d.]+)\\)$/);return parseFloat(m[1])})()`)
-  const aDefault = await alphaAt()
-  check('半透明：默认浓度 0.5', Math.abs(aDefault - 0.5) < 0.01, 'alpha=' + aDefault)
+  // 蒙版层：canvas::before 整页灰色蒙版，块画在蒙版上；滑杆调蒙版浓度，切回左右隐藏
+  const maskAlphaAt = () => evalIn(page, `(()=>{const m=getComputedStyle(document.getElementById('canvas'),'::before').backgroundColor.match(/([\\d.]+)\\)$/);return m?parseFloat(m[1]):0})()`)
+  const maskDefault = await maskAlphaAt()
+  check('半透明：默认蒙版浓度 0.6', Math.abs(maskDefault - 0.6) < 0.01, 'mask=' + maskDefault)
   await evalIn(page, `(()=>{const s=document.getElementById('ov-alpha');s.value=90;s.dispatchEvent(new Event('input'))})()`)
   await sleep(150)
-  const aHigh = await alphaAt()
-  check('半透明：滑杆拉高浓度生效（0.9）', Math.abs(aHigh - 0.9) < 0.01, 'alpha=' + aHigh)
+  const maskHigh = await maskAlphaAt()
+  check('半透明：滑杆调蒙版浓度生效（0.9）', Math.abs(maskHigh - 0.9) < 0.01, 'mask=' + maskHigh)
   const overlayHit = await evalIn(page, `(()=>{
     const b = document.querySelector('.block.tag-h1')
     const r = b.getBoundingClientRect()

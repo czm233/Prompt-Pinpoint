@@ -16,12 +16,19 @@ button{margin:12px;padding:8px 16px}
 .mixed{padding:8px;font-size:14px}
 .pseudo-title{width:200px;height:28px;font-size:16px}
 .pseudo-title::before{content:"伪元素标题"}
+.card{background-image:url("data:image/gif;base64,R0lGODlhAQABAIAAAP7//wAAACH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==")}
+.card-broken{display:block;width:300px;height:100px;background-image:url('/no-such-image.png')}
+.card-broken .cb-title{font-size:14px}
+.card-hang{display:block;width:300px;height:100px}
+.card-hang .ch-title{font-size:14px}
 </style></head><body>
 <h1>Smoke Test Page</h1>
 <p>First paragraph with some text content here.</p>
 <button><span>Click me</span></button>
 <div class="mixed">栏目文字<a class="more-link" href="#">更多</a></div>
 <a class="card" href="#"><span class="card-title">卡片标题</span><button class="card-go">GO</button></a>
+<a class="card-broken" href="#"><span class="cb-title">坏图卡片</span></a>
+<a class="card-hang" href="#" style="background-image:url('http://10.255.255.1/hang.png')"><span class="ch-title">慢图卡片</span></a>
 <div class="pseudo-title"></div>
 <div class="spacer"></div>
 <div class="overlap-big">DOM 靠后的大容器，视觉覆盖小按钮</div>
@@ -117,13 +124,13 @@ async function main() {
   await page.send('Network.setCacheDisabled', { cacheDisabled: true })  // 改 wireframe.js 后重跑必须禁缓存（http.server 无 Cache-Control，Chrome 启发式缓存会拿旧 JS）
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: CHROME_MOCK })
   await page.send('Page.navigate', { url: PAGE_URL })
-  await sleep(2000)  // 等待 srcdoc load + capture()
+  await sleep(8000)  // 等待 srcdoc load + capture()（夹具含挂起资源时 probe load 走 6s 兜底）
 
   // 3. 抓取结果
   const blockCount = await evalIn(page, 'document.querySelectorAll(".block").length')
-  check('线框块抓取数量（预期 12：h1/p/button/span/mixed文字/更多/卡片a/卡片GO/pseudo/overlap div/overlap button/p2）', blockCount === 12, 'got ' + blockCount)
+  check('线框块抓取数量（预期 14：h1/p/button/span/mixed文字/更多/卡片a/卡片GO/坏图卡片a/慢图卡片a/pseudo/overlap div/overlap button/p2）', blockCount === 14, 'got ' + blockCount)
   const countText = await evalIn(page, 'document.getElementById("block-count").textContent')
-  check('画布头计数文案', /12/.test(String(countText)), countText)
+  check('画布头计数文案', /14/.test(String(countText)), countText)
   // 混合容器（<div>栏目文字<a>更多</a></div>）与伪元素标题必须各有块（防回归：曾整块丢字）
   const blockTexts = await evalIn(page, `(()=>{
     return Array.from(document.querySelectorAll(".block")).map(b => {
@@ -449,6 +456,22 @@ async function main() {
   const syncFromCanvas = await evalIn(page, 'document.querySelector(".snapshot-scroll").scrollTop')
   check('滚动同步：滚画布快照跟随', syncFromCanvas === expected2 && expected2 > expected1, 'expected=' + expected2 + ' got=' + syncFromCanvas)
 
+  // 11.6 竞态：慢图卡片在探测超时窗口内被拖动 → 超时=保持整卡不动，用户拖拽不被回滚、历史不被污染
+  await evalIn(page, 'document.querySelector(".canvas-viewport").scrollTop = 0')
+  await sleep(150)
+  const hang = await evalIn(page, '(()=>{const b=Array.from(document.querySelectorAll(".block.tag-a")).find(x=>x.textContent.includes("慢图卡片"));const r=b.getBoundingClientRect();return {x:r.x+r.width/2, y:r.y+r.height/2, left:parseFloat(b.style.left)}})()')
+  await mouse('mouseMoved', hang.x, hang.y, 0)
+  await mouse('mousePressed', hang.x, hang.y, 1)
+  for (let s = 1; s <= 6; s++) await mouse('mouseMoved', hang.x + 80 * s / 6, hang.y, 1)
+  await mouse('mouseReleased', hang.x + 80, hang.y, 0)
+  await sleep(3200)
+  const hangAfter = await evalIn(page, '(()=>{const b=Array.from(document.querySelectorAll(".block.tag-a")).find(x=>x.textContent.includes("慢图卡片"));return {left:parseFloat(b.style.left), w:parseFloat(b.style.width)}})()')
+  check('竞态：慢图卡片超时保持整卡、拖拽不回滚', hangAfter.left === hang.left + 80 && hangAfter.w === 300, JSON.stringify({ before: hang.left, after: hangAfter }))
+
+  // 12. 纠错断言里补充：缩块不产生伪造历史条目（坏图卡从未被操作 → 不进意图；慢图卡只有真实右移、无伪造 resize）
+  const noFake = await evalIn(page, '(()=>{const t=document.getElementById("intent-box").value;return { phantomResize: /宽 300 →/.test(t), hangFake: /慢图卡片宽 300/.test(t), hangRealMove: t.includes("慢图卡片") }})()')
+  check('幻影卡片：缩块不产生伪造意图条目', noFake.phantomResize === false && noFake.hangFake === false && noFake.hangRealMove === true, JSON.stringify(noFake))
+
   // 12. 纠错：右键块 → 复制识别报告（含原始 HTML + 抓取诊断）；意图包带诊断
   // 先切半透明再切回左右：probe iframe 会被强制重载，验证报告仍能取到有效原始元素（防回归：曾全是 0/空）
   await evalIn(page, 'document.getElementById("btn-mode-overlay").click()')
@@ -479,6 +502,29 @@ async function main() {
   await sleep(800)
   const intentDiag = await evalIn(page, `(()=>{const c=window.__clip||[];const p=JSON.parse(c[c.length-1]);return p.diagnostics})()`)
   check('纠错：意图包带抓取诊断（未截断）', !!(intentDiag && typeof intentDiag.blocks === 'number' && intentDiag.truncated === false), JSON.stringify(intentDiag))
+  check('纠错：诊断口径——phantomShrunk=1 / pseudoBlocks=1',
+    intentDiag && intentDiag.phantomShrunk === 1 && intentDiag.pseudoBlocks === 1, JSON.stringify(intentDiag))
+
+  // 11.5 幻影卡片：背景图加载失败的链接卡，块缩到文字矩形（页面上看不见整卡，就不框整卡）
+  await sleep(3000)
+  const phantom = await evalIn(page, `(()=>{
+    const probeDoc = document.getElementById('probe').contentDocument
+    const span = probeDoc.querySelector('.cb-title')
+    const spanRect = span.getBoundingClientRect()
+    const b = Array.from(document.querySelectorAll('.block.tag-a')).find(x => x.textContent.includes('坏图卡片'))
+    const br = b.getBoundingClientRect()
+    const a = probeDoc.querySelector('a.card-broken')
+    const ar = a.getBoundingClientRect()
+    return { spanW: Math.round(spanRect.width), blockW: Math.round(br.width), aW: Math.round(ar.width) }
+  })()`)
+  check('幻影卡片：背景图加载失败缩到文字矩形', Math.abs(phantom.blockW - phantom.spanW) < 4 && phantom.blockW < phantom.aW, JSON.stringify(phantom))
+  const goodCardIntact = await evalIn(page, `(()=>{
+    const b = Array.from(document.querySelectorAll('.block.tag-a')).find(x => x.textContent.includes('卡片标题'))
+    const probeDoc = document.getElementById('probe').contentDocument
+    const a = probeDoc.querySelector('a.card')
+    return Math.abs(b.getBoundingClientRect().width - a.getBoundingClientRect().width) < 2
+  })()`)
+  check('幻影卡片：正常卡片不受影响（仍整卡大小）', goodCardIntact === true)
 
   const failed = results.filter(r => !r.ok)
   console.log('---')

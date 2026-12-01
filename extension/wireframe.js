@@ -151,7 +151,7 @@
           // 框 = 整个 <a>（卡片大小）；文字 = 内部第一个文字叶子，镜像到它的精确位置
           const tr = leaf ? textRangeRect(leaf) : textRangeRect(child)
           const text = leaf ? directText(leaf) : directText(child)
-          out.push({ el: child, depth, tr, text: text || undefined, fontEl: leaf || child })
+          out.push({ el: child, depth, tr, text: text || undefined, fontEl: leaf || child, atomicCard: true })
           produced = true
           if (out.length >= MAX_BLOCKS) return true
           // 卡片里的控件保留独立块（GO 按钮/图片/输入框）；图片框不带 alt 文字——
@@ -287,6 +287,10 @@
       }
       info.block = block
       info.elPath = elPath(el)
+      if (item.atomicCard) {
+        info.atomicCard = true
+        info.trRect = item.tr ? { x: item.tr.x, y: item.tr.y, w: item.tr.width, h: item.tr.height } : null
+      }
       bindBlock(block, info)
       elements.push(info)
       if (item.pseudo) pseudoBlocks++
@@ -299,6 +303,7 @@
       pseudoBlocks,
       ms: Math.round(performance.now() - captureStart)
     }
+    adjustPhantomCards().catch(() => {})
 
     // 渲染层级与编号解耦：按面积降序垫底——大块在下、小块浮上层。
     // 视觉重叠时小块永远可点可拖（编号仍按 DOM 抓取序，刷新重开保持一致）。
@@ -310,6 +315,88 @@
     renderHistory()
     blockCount.textContent = t('{n} 个元素', { n: elements.length })
     document.title = t('整页调整') + ' — ' + (snapshotMeta.title || snapshotMeta.url)
+  }
+
+  // 视觉存在性检查：原子卡片若背景图根本没加载出来（页面上看不见这张卡），
+  // 整卡框就是"画了一个不存在的东西"——把块缩到文字矩形，只框真实可见的那行字
+  // 视觉存在性检查：原子卡片若背景图根本没加载出来（页面上看不见这张卡），
+  // 整卡框就是"画了一个不存在的东西"——把块缩到文字矩形，只框真实可见的那行字。
+  // 语义边界：只有 onerror（明确加载失败）才缩；超时=未知，保持整卡不动（慢网不误伤真实可见的卡）。
+  // 缩块落地时若用户已对该块做过操作，同步重写该块的历史矩形并保留用户平移——
+  // 用户的拖拽不被静默回滚，意图包不产生伪造条目，redo 不会让幻影整卡框复活。
+  async function adjustPhantomCards() {
+    const win = probe.contentDocument.defaultView
+    const tasks = []
+    for (const info of elements) {
+      if (!info.atomicCard || !info.trRect) continue
+      const el = resolveEl(info.elPath)
+      if (!el) continue
+      let url = null
+      for (const d of [el, ...el.querySelectorAll('*')]) {
+        const bg = win.getComputedStyle(d).backgroundImage
+        const m = bg && bg.match(/url\((['"]?)(.*?)\1\)/)
+        if (m && m[2] && m[2] !== 'none') { url = m[2]; break }
+      }
+      if (!url) continue
+      tasks.push(new Promise((resolve) => {
+        const img = probe.contentDocument.createElement('img')
+        let done = false
+        const finish = (ok) => { if (!done) { done = true; resolve({ info, ok }) } }
+        img.onload = () => finish(img.naturalWidth > 0)
+        img.onerror = () => finish(false)
+        setTimeout(() => finish(true), 2500)
+        try { img.src = url } catch (e) { finish(false) }
+      }))
+    }
+    if (!tasks.length) return
+    const results = await Promise.all(tasks)
+    let shrunk = 0
+    for (const { info, ok } of results) {
+      if (ok) continue
+      shrinkPhantomCard(info)
+      shrunk++
+    }
+    if (shrunk) {
+      captureDiag.phantomShrunk = shrunk
+      history = history.slice(0, cursor + 1)
+      renderHistory()
+    }
+  }
+
+  function shrinkPhantomCard(info) {
+    const tr = info.trRect
+    if (!tr) return
+    const b = info.block
+    const old = info.rect
+    const curLeft = parseFloat(b.style.left)
+    const curTop = parseFloat(b.style.top)
+    // 用户在探测期间做的平移保留：块 = 文字矩形 + 用户位移
+    const userDx = (isNaN(curLeft) ? old.x : curLeft) - old.x
+    const userDy = (isNaN(curTop) ? old.y : curTop) - old.y
+    const nl = tr.x + userDx
+    const nt = tr.y + userDy
+    b.style.left = snap(nl) + 'px'
+    b.style.top = snap(nt) + 'px'
+    b.style.width = tr.w + 'px'
+    b.style.height = tr.h + 'px'
+    const mirror = b.querySelector('.mirror')
+    if (mirror) { mirror.style.left = '0px'; mirror.style.top = '0px' }
+    // 重写历史中该块的矩形：抹掉幻影尺寸差，保留用户平移
+    const dxH = Math.round(tr.x - old.x)
+    const dyH = Math.round(tr.y - old.y)
+    const dwH = Math.round(tr.w - old.w)
+    const dhH = Math.round(tr.h - old.h)
+    const fixRect = (rct) => ({ x: rct.x + dxH, y: rct.y + dyH, w: rct.w + dwH, h: rct.h + dhH })
+    for (const e of history) {
+      if (e.changes) {
+        for (const c of e.changes) if (c.id === info.id) { c.from = fixRect(c.from); c.to = fixRect(c.to) }
+      } else if (e.id === info.id) {
+        e.from = fixRect(e.from)
+        e.to = fixRect(e.to)
+      }
+    }
+    info.rect = { x: Math.round(nl), y: Math.round(nt), w: Math.round(tr.w), h: Math.round(tr.h) }
+    info.atomicShrunk = true
   }
 
   /* ---------- 拖拽与改尺寸（平移自原型，历史改为纯数据条目） ---------- */

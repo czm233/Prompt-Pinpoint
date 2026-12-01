@@ -426,6 +426,11 @@ async function main() {
   check('滚动同步：滚画布快照跟随（500）', syncFromCanvas === 500, 'scrollTop=' + syncFromCanvas)
 
   // 12. 纠错：右键块 → 复制识别报告（含原始 HTML + 抓取诊断）；意图包带诊断
+  // 先切半透明再切回左右：probe iframe 会被强制重载，验证报告仍能取到有效原始元素（防回归：曾全是 0/空）
+  await evalIn(page, 'document.getElementById("btn-mode-overlay").click()')
+  await sleep(150)
+  await evalIn(page, 'document.getElementById("btn-mode-side").click()')
+  await sleep(500)
   const report = await evalIn(page, `(async () => {
     const b = document.querySelector('.block[data-seltest=a]') || document.querySelector('.block')
     const r = b.getBoundingClientRect()
@@ -440,11 +445,12 @@ async function main() {
     return { open, clips: clips.length, parsed }
   })()`)
   check('纠错：右键块弹出识别菜单', report.open === true)
-  check('纠错：报告复制成功且含块信息/原始HTML/抓取诊断',
+  check('纠错：报告复制成功且含块信息/原始HTML/抓取诊断（iframe 重载后仍有效）',
     !!(report.parsed && report.parsed.block && report.parsed.block.selector &&
-       report.parsed.original && report.parsed.original.outerHTML &&
+       report.parsed.original && !report.parsed.original.stale &&
+       report.parsed.original.outerHTML && report.parsed.original.rect.w > 0 &&
        report.parsed.capture && typeof report.parsed.capture.truncated === 'boolean'),
-    JSON.stringify(report.parsed).slice(0, 140))
+    JSON.stringify(report.parsed).slice(0, 160))
   await evalIn(page, 'document.getElementById("btn-copy").click()')
   await sleep(800)
   const intentDiag = await evalIn(page, `(()=>{const c=window.__clip||[];const p=JSON.parse(c[c.length-1]);return p.diagnostics})()`)

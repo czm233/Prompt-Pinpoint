@@ -17,7 +17,7 @@
   const btnCopy = document.getElementById('btn-copy')
   const btnChips = document.getElementById('btn-chips')
 
-  const MAX_BLOCKS = 1200
+  const MAX_BLOCKS = 2400
   const EDGE = 6 // 靠近块边缘 6px 内按住 = 改大小，其余 = 移动
 
   let elements = []   // { id, tag, text, rect, depth, selector, block }
@@ -254,7 +254,7 @@
         selector: roughSelector(el)
       }
       info.block = block
-      info.el = el
+      info.elPath = elPath(el)
       bindBlock(block, info)
       elements.push(info)
       if (item.text !== undefined) pseudoBlocks++
@@ -636,19 +636,45 @@
 
   /* ---------- 纠错：右键块 → 复制识别报告 ---------- */
 
+  // 元素定位存"从 body 出发的下标路径"而不是元素引用：
+  // 切换左右/半透明会移动 probe iframe，浏览器会强制重载 iframe——
+  // 旧的元素引用会脱离文档（读位置/样式全是零），路径可以在新文档里重新找到它
+  function elPath(el) {
+    const path = []
+    let node = el
+    const body = probe.contentDocument.body
+    while (node && node !== body) {
+      const parent = node.parentElement
+      if (!parent) break
+      path.unshift(Array.prototype.indexOf.call(parent.children, node))
+      node = parent
+    }
+    return path
+  }
+
+  function resolveEl(path) {
+    let node = probe.contentDocument.body
+    for (const i of path) {
+      node = node.children[i]
+      if (!node) return null
+    }
+    return node
+  }
+
   function buildErrorReport(info) {
-    const el = info.el
-    const cs = probe.contentDocument.defaultView.getComputedStyle(el)
-    const r = el.getBoundingClientRect()
+    const el = resolveEl(info.elPath)
+    const live = el && el.isConnected
+    const cs = live ? probe.contentDocument.defaultView.getComputedStyle(el) : {}
+    const r = live ? el.getBoundingClientRect() : { x: 0, y: 0, w: 0, h: 0 }
     return {
       type: 'wireframe-error-report',
       page: { url: snapshotMeta.url, title: snapshotMeta.title, viewport: snapshotMeta.viewport, capturedAt: snapshotMeta.capturedAt },
       block: { id: info.id, tag: info.tag, text: info.text, rect: info.rect, depth: info.depth, selector: info.selector },
-      original: {
+      original: live ? {
         outerHTML: (el.outerHTML || '').slice(0, 2000),
         rect: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) },
         style: { fontSize: cs.fontSize, fontWeight: cs.fontWeight, lineHeight: cs.lineHeight, color: cs.color, display: cs.display, position: cs.position }
-      },
+      } : { stale: true },
       capture: captureDiag,
       historyOps: history.length
     }

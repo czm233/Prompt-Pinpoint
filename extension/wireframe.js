@@ -127,7 +127,7 @@
   // 2) 容器自己的直接文本：子树没产出时容器整体成块；子树有产出时用 Range
   //    单独把文字部分量出来成块（<div>热门专题<a>更多</a></div> 不能丢字）。
   // 3) 子树没产出也没文字时，读伪元素 content 兜底（组件库标题常用 ::before 渲染）。
-  function collect(el, out, depth) {
+  function collect(el, out, depth, ownDone) {
     let produced = false
     for (const child of el.children) {
       const tag = child.tagName.toUpperCase()
@@ -137,6 +137,11 @@
           out.push({ el: child, depth, tr: textRangeRect(child) })
           produced = true
           if (out.length >= MAX_BLOCKS) return true
+          // 按钮深入一层：内层 span 的文字单独成块（精确位置），按钮框本身不重复显示内层文字
+          if (child.tagName.toLowerCase() === 'button') {
+            if (collect(child, out, depth + 1, true)) produced = true
+            if (out.length >= MAX_BLOCKS) return true
+          }
         }
         continue
       }
@@ -145,7 +150,7 @@
     }
     const own = directText(el)
     const ok = sizeOk(el) && visible(el)
-    if (own && ok) {
+    if (own && ok && !ownDone) {
       const tr = textRangeRect(el)
       if (produced) {
         if (tr) out.push({ el, depth, rect: tr, tr })
@@ -153,7 +158,7 @@
         out.push({ el, depth, tr })
       }
       produced = true
-    } else if (!produced && ok) {
+    } else if (!produced && ok && !ownDone) {
       const p = pseudoText(el)
       if (p) out.push({ el, depth, text: p })
     }
@@ -181,20 +186,6 @@
     return 'body' + (parts.length ? ' > ' + parts.join(' > ') : '')
   }
 
-  // 块上/意图包里显示的文字：直接文本优先。
-  // 控件类标签（button/textarea/select/summary/label）的文字常包在内层 span
-  //（Element-Plus 等组件库的标准结构：<button><span>文字</span></button>），
-  // 直接文本为空时退化取内部完整文本，否则线框块上会整体丢字。
-  function displayText(el) {
-    const direct = directText(el)
-    if (direct) return direct
-    const tag = el.tagName.toLowerCase()
-    if (['button', 'textarea', 'select', 'summary', 'label'].includes(tag)) {
-      return (el.textContent || '').trim()
-    }
-    return ''
-  }
-
   function capture() {
     const doc = probe.contentDocument
     const found = []
@@ -216,9 +207,13 @@
       block.style.top = snap(r.y) + 'px'
       block.style.width = r.width + 'px'
       block.style.height = r.height + 'px'
-      const text = item.text !== undefined ? item.text :
-        (displayText(el) || el.value || el.getAttribute('placeholder') ||
-        (tag === 'img' ? el.getAttribute('alt') || '🖼' : ''))
+      // 块文字：按钮等控件只显示自己直接的文字（内层结构由各自的块负责，避免重影）；
+      // 输入框取值/占位符，图片取 alt
+      let text
+      if (item.text !== undefined) text = item.text
+      else if (tag === 'img') text = el.getAttribute('alt') || '🖼'
+      else if (item.tr) text = directText(el)
+      else text = el.value || el.getAttribute('placeholder') || ''
       // 文字镜像层：按原页面文字的精确位置与字体摆放，半透明模式下与原文字严丝合缝重叠
       const probeWin = probe.contentDocument.defaultView
       const cs = probeWin.getComputedStyle(el)

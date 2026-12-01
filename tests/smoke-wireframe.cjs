@@ -119,9 +119,9 @@ async function main() {
 
   // 3. 抓取结果
   const blockCount = await evalIn(page, 'document.querySelectorAll(".block").length')
-  check('线框块抓取数量（预期 9：h1/p/button/mixed文字/更多/pseudo/overlap div/overlap button/p2）', blockCount === 9, 'got ' + blockCount)
+  check('线框块抓取数量（预期 10：h1/p/button/span/mixed文字/更多/pseudo/overlap div/overlap button/p2）', blockCount === 10, 'got ' + blockCount)
   const countText = await evalIn(page, 'document.getElementById("block-count").textContent')
-  check('画布头计数文案', /9/.test(String(countText)), countText)
+  check('画布头计数文案', /10/.test(String(countText)), countText)
   // 混合容器（<div>栏目文字<a>更多</a></div>）与伪元素标题必须各有块（防回归：曾整块丢字）
   const blockTexts = await evalIn(page, `(()=>{
     return Array.from(document.querySelectorAll(".block")).map(b => {
@@ -146,8 +146,10 @@ async function main() {
   await evalIn(page, 'document.getElementById("btn-chips").click()')
   await sleep(150)
   // UI 库标准结构 <button><span>文字</span></button>：button 块必须显示内层文字（防回归：曾有整体丢字 bug）
-  const btnText = await evalIn(page, `(()=>{const blocks=Array.from(document.querySelectorAll(".block"));const btn=blocks.find(b=>b.classList.contains("tag-button") && b.textContent.includes("Click me"));const chip=btn.querySelector(".tag-chip");return btn.textContent.replace(chip.textContent,"").trim()})()`)
-  check('button 内层 span 文字上块（"Click me"）', btnText === 'Click me', JSON.stringify(btnText))
+  const spanTexts = await evalIn(page, `(()=>{return Array.from(document.querySelectorAll(".block.tag-span")).map(x=>{const c=x.querySelector(".tag-chip");return x.textContent.replace(c.textContent,"").trim()})})()`)
+  check('button 内层 span 文字独立成块（"Click me"）', spanTexts.includes('Click me'), JSON.stringify(spanTexts))
+  const btnDup = await evalIn(page, `(()=>{return Array.from(document.querySelectorAll(".block.tag-button")).some(x=>x.textContent.includes("Click me"))})()`)
+  check('按钮框不再重复内层文字（无重影）', btnDup === false)
   // 视觉重叠（DOM 靠后的大容器 vs 小按钮）：小块必须浮在上层可点可拖（防回归：曾按 DOM 序渲染导致大块盖小块）
   const overlapHit = await evalIn(page, `(()=>{
     const small = Array.from(document.querySelectorAll(".block.tag-button")).find(b => b.textContent.includes("重叠小按钮"))

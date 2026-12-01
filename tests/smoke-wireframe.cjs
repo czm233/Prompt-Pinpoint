@@ -10,7 +10,7 @@ body{margin:0;font-family:sans-serif}
 h1{margin:0;padding:20px;background:#eee;font-size:24px}
 p{padding:12px;margin:0}
 button{margin:12px;padding:8px 16px}
-.spacer{height:400px}
+.spacer{height:1200px}
 .overlap-big{position:absolute;left:0;top:620px;width:400px;height:80px;padding:10px}
 .overlap-small{position:absolute;left:200px;top:640px;padding:8px 14px;margin:0}
 .mixed{padding:8px;font-size:14px}
@@ -411,6 +411,16 @@ async function main() {
     const cleared = await evalIn(page, 'document.querySelectorAll(".block.selected").length')
     check('多选：点空白处清空选择', cleared === 0, 'selected=' + cleared)
   }
+
+  // 11. 左右模式滚动同步：滚任一边，另一边跟随（对照同一区域）
+  await evalIn(page, 'document.querySelector(".snapshot-scroll").scrollTop = 300')
+  await sleep(150)
+  const syncFromSnapshot = await evalIn(page, 'document.querySelector(".canvas-viewport").scrollTop')
+  check('滚动同步：滚快照画布跟随（300）', syncFromSnapshot === 300, 'scrollTop=' + syncFromSnapshot)
+  await evalIn(page, 'document.querySelector(".canvas-viewport").scrollTop = 500')
+  await sleep(150)
+  const syncFromCanvas = await evalIn(page, 'document.querySelector(".snapshot-scroll").scrollTop')
+  check('滚动同步：滚画布快照跟随（500）', syncFromCanvas === 500, 'scrollTop=' + syncFromCanvas)
 
   const failed = results.filter(r => !r.ok)
   console.log('---')

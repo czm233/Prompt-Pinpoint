@@ -650,10 +650,26 @@
     } else {
       snapshotScroll.appendChild(probe)
       probe.style.width = snapData.viewport.w + 'px'
+      // 切回左右时先对齐滚动位置，之后由滚动同步保持一致
+      snapshotScroll.scrollTop = canvasViewport.scrollTop
+      snapshotScroll.scrollLeft = canvasViewport.scrollLeft
     }
   }
   btnModeSide.addEventListener('click', () => setMode(false))
   btnModeOverlay.addEventListener('click', () => setMode(true))
+
+  // 左右模式滚动同步：任一边滚动，另一边跟着滚，始终对照页面同一区域
+  //（半透明模式两边在同一滚动容器里天然同步，无需处理）
+  let scrollSyncing = false
+  function syncScrollFrom(src, dst) {
+    if (scrollSyncing || document.body.classList.contains('mode-overlay')) return
+    scrollSyncing = true
+    dst.scrollTop = src.scrollTop
+    dst.scrollLeft = src.scrollLeft
+    scrollSyncing = false
+  }
+  snapshotScroll.addEventListener('scroll', () => syncScrollFrom(snapshotScroll, canvasViewport))
+  canvasViewport.addEventListener('scroll', () => syncScrollFrom(canvasViewport, snapshotScroll))
 
   // 蒙版浓度滑杆（仅半透明模式可见）：0.1–0.9，默认 0.6
   const ovAlpha = document.getElementById('ov-alpha')

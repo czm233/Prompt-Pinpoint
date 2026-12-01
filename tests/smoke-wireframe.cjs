@@ -259,6 +259,14 @@ async function main() {
   check('半透明：快照与画布左上角像素对齐', overlayState.aligned === true)
   check('半透明：画布背景透明（露出原页面）', overlayState.canvasTransparent === true)
   check('半透明：快照与画布等宽', overlayState.sameWidth === true, JSON.stringify(overlayState))
+  // 浓度滑杆：默认 0.5，拉到 0.9 块填充变浓，切回左右隐藏
+  const alphaAt = () => evalIn(page, `(()=>{const b=Array.from(document.querySelectorAll('.block')).find(x=>x.classList.contains('tag-div'));const m=getComputedStyle(b).backgroundColor.match(/([\\d.]+)\\)$/);return parseFloat(m[1])})()`)
+  const aDefault = await alphaAt()
+  check('半透明：默认浓度 0.5', Math.abs(aDefault - 0.5) < 0.01, 'alpha=' + aDefault)
+  await evalIn(page, `(()=>{const s=document.getElementById('ov-alpha');s.value=90;s.dispatchEvent(new Event('input'))})()`)
+  await sleep(150)
+  const aHigh = await alphaAt()
+  check('半透明：滑杆拉高浓度生效（0.9）', Math.abs(aHigh - 0.9) < 0.01, 'alpha=' + aHigh)
   const overlayHit = await evalIn(page, `(()=>{
     const b = document.querySelector('.block.tag-h1')
     const r = b.getBoundingClientRect()
@@ -293,6 +301,8 @@ async function main() {
     }
   })()`)
   check('切回左右：快照回原面板、高亮正确', backSide.bodyMode === false && backSide.probeHome === true && backSide.sideOn === true, JSON.stringify(backSide))
+  const sliderHidden = await evalIn(page, 'document.getElementById("ov-alpha").offsetParent === null')
+  check('切回左右：浓度滑杆隐藏', sliderHidden === true)
 
   const failed = results.filter(r => !r.ok)
   console.log('---')

@@ -567,6 +567,12 @@
   btnModeSide.addEventListener('click', () => setMode(false))
   btnModeOverlay.addEventListener('click', () => setMode(true))
 
+  // 半透明浓度滑杆（仅半透明模式可见）：0.2–0.9，默认 0.5
+  const ovAlpha = document.getElementById('ov-alpha')
+  ovAlpha.addEventListener('input', () => {
+    document.body.style.setProperty('--ov', ovAlpha.value / 100)
+  })
+
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
       e.preventDefault()

@@ -154,10 +154,11 @@
           out.push({ el: child, depth, tr, text: text || undefined, fontEl: leaf || child })
           produced = true
           if (out.length >= MAX_BLOCKS) return true
-          // 卡片里的控件保留独立块（GO 按钮/图片/输入框），文字统一由链接块承载
+          // 卡片里的控件保留独立块（GO 按钮/图片/输入框）；图片框不带 alt 文字——
+          // 卡片图片的 alt 通常就是工具名，会跟卡片标题重复（"Loomy" 显示两份的根源）
           for (const c of child.querySelectorAll('button,input,textarea,select,img')) {
             if (!sizeOk(c) || !visible(c)) continue
-            out.push({ el: c, depth: depth + 1, tr: textRangeRect(c) })
+            out.push({ el: c, depth: depth + 1, tr: textRangeRect(c), plainFrame: c.tagName.toLowerCase() === 'img' })
             if (out.length >= MAX_BLOCKS) return true
           }
         }
@@ -191,7 +192,7 @@
       produced = true
     } else if (!produced && ok && !ownDone) {
       const p = pseudoText(el)
-      if (p) out.push({ el, depth, text: p })
+      if (p) out.push({ el, depth, text: p, pseudo: true })
     }
     return produced
   }
@@ -244,6 +245,7 @@
       // 输入框取值/占位符，图片取 alt
       let text
       if (item.text !== undefined) text = item.text
+      else if (item.plainFrame) text = ''
       else if (tag === 'img') text = el.getAttribute('alt') || '🖼'
       else if (item.tr) text = directText(el)
       else text = el.value || el.getAttribute('placeholder') || ''
@@ -287,7 +289,7 @@
       info.elPath = elPath(el)
       bindBlock(block, info)
       elements.push(info)
-      if (item.text !== undefined) pseudoBlocks++
+      if (item.pseudo) pseudoBlocks++
     })
 
     captureDiag = {
@@ -769,7 +771,7 @@
       probe.style.width = canvasW + 'px'
     } else {
       snapshotScroll.appendChild(probe)
-      probe.style.width = snapData.viewport.w + 'px'
+      probe.style.width = snapshotMeta.viewport.w + 'px'
       // 切回左右时先对齐滚动位置，之后由滚动同步保持一致
       snapshotScroll.scrollTop = canvasViewport.scrollTop
       snapshotScroll.scrollLeft = canvasViewport.scrollLeft

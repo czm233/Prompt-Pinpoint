@@ -331,7 +331,8 @@ async function main() {
     hist: document.querySelectorAll("#history-list li:not(.muted)").length
   }))()`)
   check('半透明：拖拽生效且入历史', overlayDrag.left === h1LeftBefore + 80 && overlayDrag.hist === histBeforeOverlayDrag + 1, JSON.stringify(overlayDrag))
-  // 切回左右模式
+  // 切回左右模式（先滚画布到 200：切回时快照应自动对齐到同一滚动位置——验证 setMode 对齐语句真实执行）
+  await evalIn(page, 'document.querySelector(".canvas-viewport").scrollTop = 200')
   await evalIn(page, 'document.getElementById("btn-mode-side").click()')
   await sleep(200)
   const backSide = await evalIn(page, `(()=>{
@@ -339,10 +340,12 @@ async function main() {
     return {
       bodyMode: document.body.classList.contains('mode-overlay'),
       probeHome: !!probe.closest('.snapshot-scroll'),
-      sideOn: document.getElementById('btn-mode-side').classList.contains('on')
+      sideOn: document.getElementById('btn-mode-side').classList.contains('on'),
+      snapTop: document.querySelector('.snapshot-scroll').scrollTop
     }
   })()`)
   check('切回左右：快照回原面板、高亮正确', backSide.bodyMode === false && backSide.probeHome === true && backSide.sideOn === true, JSON.stringify(backSide))
+  check('切回左右：滚动位置自动对齐（200）', backSide.snapTop === 200, 'snapTop=' + backSide.snapTop)
   const sliderHidden = await evalIn(page, 'document.getElementById("ov-alpha").offsetParent === null')
   check('切回左右：浓度滑杆隐藏', sliderHidden === true)
 
@@ -424,24 +427,27 @@ async function main() {
       b: document.querySelector(".block[data-seltest=b]").classList.contains('selected')
     }))()`)
     check('多选：Ctrl+再点移出选中', afterToggle === 1 && toggleState.a === false && toggleState.b === true, JSON.stringify(toggleState))
-    // 点空白清空
-    await mouse('mouseMoved', 1050, 390, 0)
-    await mouse('mousePressed', 1050, 390, 1)
-    await mouse('mouseReleased', 1050, 390, 0)
-    await sleep(150)
-    const cleared = await evalIn(page, 'document.querySelectorAll(".block.selected").length')
+    // 点空白清空（页面内合成事件，视口无关）
+    const cleared = await evalIn(page, `(()=>{
+      const c = document.getElementById('canvas')
+      c.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 8, isPrimary: true, clientX: 5, clientY: 5 }))
+      document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 8 }))
+      return document.querySelectorAll('.block.selected').length
+    })()`)
     check('多选：点空白处清空选择', cleared === 0, 'selected=' + cleared)
   }
 
-  // 11. 左右模式滚动同步：滚任一边，另一边跟随（对照同一区域）
-  await evalIn(page, 'document.querySelector(".snapshot-scroll").scrollTop = 300')
+  // 11. 左右模式滚动同步：滚任一边，另一边跟随（目标值视口无关：取可滚动范围内再断言两边相等）
+  await evalIn(page, '(()=>{const el=document.querySelector(".snapshot-scroll");el.scrollTop=Math.min(300,el.scrollHeight-el.clientHeight)})()')
   await sleep(150)
+  const expected1 = await evalIn(page, 'document.querySelector(".snapshot-scroll").scrollTop')
   const syncFromSnapshot = await evalIn(page, 'document.querySelector(".canvas-viewport").scrollTop')
-  check('滚动同步：滚快照画布跟随（300）', syncFromSnapshot === 300, 'scrollTop=' + syncFromSnapshot)
-  await evalIn(page, 'document.querySelector(".canvas-viewport").scrollTop = 500')
+  check('滚动同步：滚快照画布跟随', syncFromSnapshot === expected1 && expected1 > 0, 'expected=' + expected1 + ' got=' + syncFromSnapshot)
+  await evalIn(page, '(()=>{const el=document.querySelector(".canvas-viewport");el.scrollTop=Math.min(500,el.scrollHeight-el.clientHeight)})()')
   await sleep(150)
+  const expected2 = await evalIn(page, 'document.querySelector(".canvas-viewport").scrollTop')
   const syncFromCanvas = await evalIn(page, 'document.querySelector(".snapshot-scroll").scrollTop')
-  check('滚动同步：滚画布快照跟随（500）', syncFromCanvas === 500, 'scrollTop=' + syncFromCanvas)
+  check('滚动同步：滚画布快照跟随', syncFromCanvas === expected2 && expected2 > expected1, 'expected=' + expected2 + ' got=' + syncFromCanvas)
 
   // 12. 纠错：右键块 → 复制识别报告（含原始 HTML + 抓取诊断）；意图包带诊断
   // 先切半透明再切回左右：probe iframe 会被强制重载，验证报告仍能取到有效原始元素（防回归：曾全是 0/空）

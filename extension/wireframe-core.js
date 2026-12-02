@@ -145,5 +145,32 @@
     return lines.length ? lines.join('\n') : ''
   }
 
-  return { GRID, NOISE, snap, isSignificant, collectChanges, clusterMoves, computeRects, buildIntentPackage, changesToText }
+  // 滚动状态还原：快照只存 HTML，内部可滚动容器的 scrollTop/Left 会丢。
+  // 不还原 → 容器回到顶部，被裁掉的内容露出来（多抓块），可见内容整体位移（左右对照对不上）。
+  // path = 从 body 出发的子元素下标路径（与 wireframe.js elPath 同口径）。
+  // 返回 { restored, missed }：missed 是路径失效或滚不动的条目数，供诊断上报。
+  function restoreScrollState(doc, state) {
+    const result = { restored: 0, missed: 0 }
+    if (!doc || !doc.body || !Array.isArray(state)) return result
+    for (const item of state) {
+      if (!item || !Array.isArray(item.path)) { result.missed++; continue }
+      let node = doc.body
+      for (const i of item.path) {
+        node = node && node.children ? node.children[i] : null
+        if (!node) break
+      }
+      if (!node) { result.missed++; continue }
+      const top = Number(item.top) || 0
+      const left = Number(item.left) || 0
+      try {
+        node.scrollTop = top
+        node.scrollLeft = left
+      } catch (e) { result.missed++; continue }
+      if (Math.abs(node.scrollTop - top) > 1 || Math.abs(node.scrollLeft - left) > 1) result.missed++
+      else result.restored++
+    }
+    return result
+  }
+
+  return { GRID, NOISE, snap, isSignificant, collectChanges, clusterMoves, computeRects, buildIntentPackage, changesToText, restoreScrollState }
 })

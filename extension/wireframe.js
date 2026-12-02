@@ -1,7 +1,7 @@
 ;(() => {
   'use strict'
 
-  const { snap, isSignificant, collectChanges, computeRects, buildIntentPackage, changesToText } = window.WireframeCore
+  const { snap, isSignificant, collectChanges, computeRects, buildIntentPackage, changesToText, restoreScrollState } = window.WireframeCore
   const t = (key, values) => window.PinpointI18n.t(key, values)
 
   const srcTabId = Number(new URLSearchParams(location.search).get('src'))
@@ -29,6 +29,7 @@
   let captureDiag = null
   let snapshotMeta = null
   let canvasW = 1440
+  let scrollRestore = null   // { restored, missed }：内部滚动容器还原结果，进抓取诊断
 
   /* ---------- 快照加载 ---------- */
 
@@ -50,11 +51,15 @@
       if (done) return
       if (!probe.contentDocument || !probe.contentDocument.body) return
       done = true
+      restoreScroll()
       capture()
     }
     probe.addEventListener('load', tryCapture)
     // 兜底：个别跨域资源挂起时 load 迟迟不来，CSS 布局通常早已就位。
     setTimeout(tryCapture, 6000)
+    // iframe 被移入/移出画布（切左右/半透明）时浏览器强制重载，滚动位置随之归零：
+    // 每次 load 都重新还原一次，否则切模式后快照又跟线框对不上。
+    probe.addEventListener('load', () => { if (done) restoreScroll() })
   }).catch(() => {
     captureInfo.textContent = t('快照加载失败，请回到原页面重新打开整页调整')
     captureInfo.classList.add('error')
@@ -65,6 +70,12 @@
     if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (m) => m + base)
     if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (m) => m + base)
     return base + html
+  }
+
+  // 还原快照里内部容器的滚动位置（必须在 capture 之前：块坐标取自当前渲染结果）
+  function restoreScroll() {
+    if (!snapshotMeta || !probe.contentDocument) return
+    scrollRestore = restoreScrollState(probe.contentDocument, snapshotMeta.scrollState)
   }
 
   /* ---------- 抓取与线框块（算法平移自原型 app.js） ---------- */
@@ -85,6 +96,33 @@
   function sizeOk(el) {
     const r = el.getBoundingClientRect()
     return r.width >= 10 && r.height >= 8
+  }
+
+  // 祖先裁剪：滚动容器（overflow 非 visible）里滚出可视区的内容，页面上根本看不见。
+  // 逐轴判断：该轴确实溢出（scrollSize > clientSize）且矩形完全落在容器该轴之外 → 不可见。
+  // 部分露出的仍要抓（用户看得见那一部分）。start 决定从哪一级祖先开始查：
+  // 元素块从父级起（自身 overflow 不裁自己的 border box），文字块含自身（Range 在内容区里）。
+  function clippedRect(r, start) {
+    const win = probe.contentDocument.defaultView
+    for (let p = start; p; p = p.parentElement) {
+      const s = win.getComputedStyle(p)
+      const clipY = s.overflowY !== 'visible'
+      const clipX = s.overflowX !== 'visible'
+      if (!clipX && !clipY) continue
+      const pr = p.getBoundingClientRect()
+      if (pr.width < 2 || pr.height < 2) continue
+      if (clipY && p.scrollHeight > p.clientHeight + 1 &&
+          (r.bottom <= pr.top + 1 || r.top >= pr.bottom - 1)) return true
+      if (clipX && p.scrollWidth > p.clientWidth + 1 &&
+          (r.right <= pr.left + 1 || r.left >= pr.right - 1)) return true
+    }
+    return false
+  }
+
+  // 抓取门槛：尺寸够 + 自身可见 + 没被祖先裁掉
+  const takeable = (el) => {
+    if (!sizeOk(el) || !visible(el)) return false
+    return !clippedRect(el.getBoundingClientRect(), el.parentElement)
   }
 
   // 控件/媒体类：整体一个叶子块，不深入（内部结构对意图表达无意义）
@@ -146,7 +184,7 @@
       const tag = child.tagName.toUpperCase()
       if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') continue
       if (tag === 'A') {
-        if (sizeOk(child) && visible(child)) {
+        if (takeable(child)) {
           const leaf = firstTextLeaf(child)
           // 框 = 整个 <a>（卡片大小）；文字 = 内部第一个文字叶子，镜像到它的精确位置
           const tr = leaf ? textRangeRect(leaf) : textRangeRect(child)
@@ -157,7 +195,7 @@
           // 卡片里的控件保留独立块（GO 按钮/图片/输入框）；图片框不带 alt 文字——
           // 卡片图片的 alt 通常就是工具名，会跟卡片标题重复（"Loomy" 显示两份的根源）
           for (const c of child.querySelectorAll('button,input,textarea,select,img')) {
-            if (!sizeOk(c) || !visible(c)) continue
+            if (!takeable(c)) continue
             out.push({ el: c, depth: depth + 1, tr: textRangeRect(c), plainFrame: c.tagName.toLowerCase() === 'img' })
             if (out.length >= MAX_BLOCKS) return true
           }
@@ -165,7 +203,7 @@
         continue
       }
       if (isControl(child)) {
-        if (sizeOk(child) && visible(child)) {
+        if (takeable(child)) {
           out.push({ el: child, depth, tr: textRangeRect(child) })
           produced = true
           if (out.length >= MAX_BLOCKS) return true
@@ -181,12 +219,12 @@
       if (out.length >= MAX_BLOCKS) return true
     }
     const own = directText(el)
-    const ok = sizeOk(el) && visible(el)
+    const ok = takeable(el)
     if (own && ok && !ownDone) {
       const tr = textRangeRect(el)
       if (produced) {
-        if (tr) out.push({ el, depth, rect: tr, tr })
-      } else {
+        if (tr && !clippedRect(tr, el)) out.push({ el, depth, rect: tr, tr })
+      } else if (!tr || !clippedRect(tr, el)) {
         out.push({ el, depth, tr })
       }
       produced = true
@@ -301,7 +339,9 @@
       found: found.length,
       truncated: found.length >= MAX_BLOCKS,
       pseudoBlocks,
-      ms: Math.round(performance.now() - captureStart)
+      ms: Math.round(performance.now() - captureStart),
+      scrollRestored: scrollRestore ? scrollRestore.restored : 0,
+      scrollMissed: scrollRestore ? scrollRestore.missed : 0
     }
     adjustPhantomCards().catch(() => {})
 
@@ -863,6 +903,9 @@
       snapshotScroll.scrollTop = canvasViewport.scrollTop
       snapshotScroll.scrollLeft = canvasViewport.scrollLeft
     }
+    // 移动 iframe 会触发重载、内部容器滚动归零。重载是异步的：立刻写会被新文档抹掉，
+    // load 事件又可能因挂起资源迟迟不来（慢图要等网络超时）。两帧后补一次，load 后再补一次。
+    doubleRaf().then(restoreScroll)
   }
   btnModeSide.addEventListener('click', () => setMode(false))
   btnModeOverlay.addEventListener('click', () => setMode(true))

@@ -2,7 +2,7 @@
 // 校验剪贴板捕获的 JSON 符合 SPEC §5 下游契约 + 截图下载触发。
 // 用法：node smoke-intent.cjs <browser-ws-url> [page-origin]
 const BROWSER_WS = process.argv[2]
-const PAGE_URL = (process.argv[3] || 'http://127.0.0.1:9340') + '/wireframe.html?src=1'
+const PAGE_URL = (process.argv[3] || 'http://127.0.0.1:10410') + '/wireframe.html?src=1'
 
 const MOCK_HTML = `<!DOCTYPE html><html><head><style>
 body{margin:0;font-family:sans-serif}

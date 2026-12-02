@@ -3,7 +3,7 @@
 // background 消息链路由 tests/wireframe.test.cjs 的 vm 单测覆盖。
 // 用法：node smoke-wireframe.cjs <browser-ws-url> [page-origin]
 const BROWSER_WS = process.argv[2]
-const PAGE_URL = (process.argv[3] || 'http://127.0.0.1:9340') + '/wireframe.html?src=1'
+const PAGE_URL = (process.argv[3] || 'http://127.0.0.1:10410') + '/wireframe.html?src=1'
 
 const MOCK_HTML = `<!DOCTYPE html><html><head><style>
 body{margin:0;font-family:sans-serif}
@@ -21,6 +21,11 @@ button{margin:12px;padding:8px 16px}
 .card-broken .cb-title{font-size:14px}
 .card-hang{display:block;width:300px;height:100px}
 .card-hang .ch-title{font-size:14px}
+/* 内部滚动容器（ai-bot.cn tab 组件同构）：固定高、内容更高，原页面已滚 210px */
+.scroll-pane{position:relative;width:460px;height:120px;overflow:auto;padding:0}
+.scroll-pane .sp-card{display:block;width:440px;height:100px;margin:0 0 10px 0;background:#eef;text-decoration:none;color:#111;font-size:14px}
+.hclip{width:200px;height:40px;overflow:auto;white-space:nowrap}
+.hclip .hc-item{display:inline-block;width:180px;height:30px;font-size:14px}
 </style></head><body>
 <h1>Smoke Test Page</h1>
 <p>First paragraph with some text content here.</p>
@@ -30,15 +35,28 @@ button{margin:12px;padding:8px 16px}
 <a class="card-broken" href="#"><span class="cb-title">坏图卡片</span></a>
 <a class="card-hang" href="#" style="background-image:url('http://10.255.255.1/hang.png')"><span class="ch-title">慢图卡片</span></a>
 <div class="pseudo-title"></div>
+<div class="scroll-pane" id="scroll-pane">
+<a class="sp-card sp-hidden" href="#">滚出视野的卡</a>
+<a class="sp-card sp-shown" href="#">滚动后可见的卡</a>
+</div>
+<div class="hclip"><span class="hc-item">横向被裁项</span><span class="hc-item">横向可见项</span></div>
 <div class="spacer"></div>
 <div class="overlap-big">DOM 靠后的大容器，视觉覆盖小按钮</div>
 <button class="overlap-small">重叠小按钮</button>
 <p>Second paragraph near the bottom.</p>
 </body></html>`
 
+// 内部滚动容器的滚动位置随快照一起存（background 采集端同口径）：
+// #scroll-pane 已下滚 100px（第一张卡滚出视野），.hclip 已横滚 160px（第一项被裁）。
+const SCROLL_STATE = [
+  { path: [8], top: 100, left: 0 },
+  { path: [9], top: 0, left: 160 }
+]
+
 const SNAPSHOT = {
   html: MOCK_HTML, url: 'https://example.com/', title: 'Smoke',
-  viewport: { w: 500, h: 800, scrollX: 0, scrollY: 0 }, beforeShot: null, capturedAt: '2026-11-30T16:00:00+08:00'
+  viewport: { w: 500, h: 800, scrollX: 0, scrollY: 0 }, beforeShot: null, capturedAt: '2026-11-30T16:00:00+08:00',
+  scrollState: SCROLL_STATE
 }
 
 const CHROME_MOCK = `(function() {
@@ -128,9 +146,9 @@ async function main() {
 
   // 3. 抓取结果
   const blockCount = await evalIn(page, 'document.querySelectorAll(".block").length')
-  check('线框块抓取数量（预期 14：h1/p/button/span/mixed文字/更多/卡片a/卡片GO/坏图卡片a/慢图卡片a/pseudo/overlap div/overlap button/p2）', blockCount === 14, 'got ' + blockCount)
+  check('线框块抓取数量（预期 16：h1/p/button/span/mixed文字/更多/卡片a/卡片GO/坏图卡片a/慢图卡片a/pseudo/滚动后可见卡/横向可见项/overlap div/overlap button/p2）', blockCount === 16, 'got ' + blockCount)
   const countText = await evalIn(page, 'document.getElementById("block-count").textContent')
-  check('画布头计数文案', /14/.test(String(countText)), countText)
+  check('画布头计数文案', /16/.test(String(countText)), countText)
   // 混合容器（<div>栏目文字<a>更多</a></div>）与伪元素标题必须各有块（防回归：曾整块丢字）
   const blockTexts = await evalIn(page, `(()=>{
     return Array.from(document.querySelectorAll(".block")).map(b => {
@@ -186,6 +204,35 @@ async function main() {
   check('重叠区域：小按钮块在大容器块之上可点', overlapHit === true)
   const probeDoc = await evalIn(page, '!!document.getElementById("probe").contentDocument.body.querySelector("h1")')
   check('srcdoc 快照 iframe 渲染出原页面', probeDoc === true)
+
+  // 3.5 内部滚动容器：快照必须还原 scrollTop/Left，否则被裁内容露出来（多抓块）+ 可见内容整体位移
+  const scrollState = await evalIn(page, `(()=>{
+    const d = document.getElementById('probe').contentDocument
+    const pane = d.getElementById('scroll-pane')
+    const hclip = d.querySelector('.hclip')
+    const shown = d.querySelector('.sp-shown')
+    const hidden = d.querySelector('.sp-hidden')
+    const pr = pane.getBoundingClientRect(), sr = shown.getBoundingClientRect(), hr = hidden.getBoundingClientRect()
+    const texts = Array.from(document.querySelectorAll('.block')).map(b => b.textContent.replace(b.querySelector('.tag-chip').textContent,'').trim())
+    const shownBlock = Array.from(document.querySelectorAll('.block.tag-a')).find(b => b.textContent.includes('滚动后可见的卡'))
+    return {
+      paneTop: pane.scrollTop, hclipLeft: hclip.scrollLeft,
+      shownInside: sr.top >= pr.top - 1 && sr.bottom <= pr.bottom + 1,
+      hiddenOutside: hr.bottom <= pr.top + 1,
+      hasShown: texts.some(t => t.includes('滚动后可见的卡')),
+      hasHidden: texts.some(t => t.includes('滚出视野的卡')),
+      hasHcVisible: texts.some(t => t === '横向可见项'),
+      hasHcClipped: texts.some(t => t === '横向被裁项'),
+      blockTop: shownBlock ? parseFloat(shownBlock.style.top) : null,
+      elTop: Math.round(sr.y)
+    }
+  })()`)
+  check('内部滚动：纵向 scrollTop 还原（100）', scrollState.paneTop === 100, JSON.stringify(scrollState))
+  check('内部滚动：横向 scrollLeft 还原（160）', scrollState.hclipLeft === 160, 'left=' + scrollState.hclipLeft)
+  check('内部滚动：可见卡仍在容器可视区内（位置与原页面一致）', scrollState.shownInside === true)
+  check('内部滚动：滚出视野的卡不产生块（不多抓）', scrollState.hasHidden === false && scrollState.hiddenOutside === true, JSON.stringify(scrollState))
+  check('内部滚动：滚动后可见的卡有块且坐标对齐元素', scrollState.hasShown === true && Math.abs(scrollState.blockTop - scrollState.elTop) <= 8, JSON.stringify(scrollState))
+  check('横向裁剪：被裁项不产生块、可见项保留', scrollState.hasHcClipped === false && scrollState.hasHcVisible === true, JSON.stringify(scrollState))
 
   // 4. 模拟拖拽第一个块（中心按住 → 移动 80px → 抬起）
   const b1 = await evalIn(page, '(()=>{const b=document.querySelector(".block.tag-h1");const r=b.getBoundingClientRect();return {x:r.x+r.width/2, y:r.y+r.height/2, left:parseFloat(b.style.left), top:parseFloat(b.style.top)}})()')
@@ -353,6 +400,10 @@ async function main() {
   })()`)
   check('切回左右：快照回原面板、高亮正确', backSide.bodyMode === false && backSide.probeHome === true && backSide.sideOn === true, JSON.stringify(backSide))
   check('切回左右：滚动位置自动对齐（200）', backSide.snapTop === 200, 'snapTop=' + backSide.snapTop)
+  // iframe 移回左面板会被浏览器强制重载 → 内部滚动归零；load 后必须重新还原，否则又对不上
+  await sleep(600)
+  const afterReload = await evalIn(page, `(()=>{const d=document.getElementById('probe').contentDocument;return {top:d.getElementById('scroll-pane').scrollTop,left:d.querySelector('.hclip').scrollLeft}})()`)
+  check('切模式后 iframe 重载：内部滚动位置重新还原', afterReload.top === 100 && afterReload.left === 160, JSON.stringify(afterReload))
   const sliderHidden = await evalIn(page, 'document.getElementById("ov-alpha").offsetParent === null')
   check('切回左右：浓度滑杆隐藏', sliderHidden === true)
 
@@ -504,6 +555,8 @@ async function main() {
   check('纠错：意图包带抓取诊断（未截断）', !!(intentDiag && typeof intentDiag.blocks === 'number' && intentDiag.truncated === false), JSON.stringify(intentDiag))
   check('纠错：诊断口径——phantomShrunk=1 / pseudoBlocks=1',
     intentDiag && intentDiag.phantomShrunk === 1 && intentDiag.pseudoBlocks === 1, JSON.stringify(intentDiag))
+  check('诊断：内部滚动还原计数上报（restored=2 / missed=0）',
+    intentDiag && intentDiag.scrollRestored === 2 && intentDiag.scrollMissed === 0, JSON.stringify(intentDiag))
 
   // 11.5 幻影卡片：背景图加载失败的链接卡，块缩到文字矩形（页面上看不见整卡，就不框整卡）
   await sleep(3000)

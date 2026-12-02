@@ -152,12 +152,35 @@ async function openWireframe(tab) {
   try {
     const [result] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      func: () => ({
-        html: document.documentElement.outerHTML,
-        url: location.href,
-        title: document.title,
-        viewport: { w: innerWidth, h: innerHeight, scrollX: scrollX, scrollY: scrollY }
-      })
+      func: () => {
+        // 内部可滚动容器的滚动位置必须一起存：outerHTML 不含 scrollTop，
+        // 快照重渲染后容器回到顶部 → 被裁掉的内容露出来（多抓块）、可见内容整体位移（左右对不上）。
+        // path = 从 body 出发的子元素下标路径，与 wireframe.js 的 elPath 同口径。
+        const scrollState = []
+        const all = document.body ? document.body.querySelectorAll('*') : []
+        for (const el of all) {
+          if (!el.scrollTop && !el.scrollLeft) continue
+          if (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) continue
+          const path = []
+          let node = el
+          while (node && node !== document.body) {
+            const parent = node.parentElement
+            if (!parent) break
+            path.unshift(Array.prototype.indexOf.call(parent.children, node))
+            node = parent
+          }
+          if (node !== document.body) continue
+          scrollState.push({ path, top: el.scrollTop, left: el.scrollLeft })
+          if (scrollState.length >= 500) break
+        }
+        return {
+          html: document.documentElement.outerHTML,
+          url: location.href,
+          title: document.title,
+          viewport: { w: innerWidth, h: innerHeight, scrollX: scrollX, scrollY: scrollY },
+          scrollState
+        }
+      }
     })
     snapshot = result && result.result
   } catch (error) {

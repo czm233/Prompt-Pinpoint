@@ -18,7 +18,7 @@
 
 自动化检查：`node --test tests/*.test.cjs`。
 
-无头冒烟（需另起本地服务与无头 Chrome，详见各脚本头部注释）：`python3 -m http.server 9340 --bind 127.0.0.1`（在 `extension` 目录）+ 无头 Chrome 带 `--remote-debugging-port`，然后运行 `node tests/smoke-wireframe.cjs <ws-url>`（编辑器交互）、`node tests/smoke-intent.cjs <ws-url>`（意图包端到端）、`node tests/smoke-real.cjs <ws-url> [真实页面URL]`（真实页面抓取）。截图编辑与提示缩略图不需要本地服务：`node tests/smoke-editor.cjs <ws-url>`（画框 / 撤销 / 复制）、`node tests/smoke-feedback.cjs <ws-url>`（缩略图点击开编辑窗）。
+无头冒烟（需另起本地服务与无头 Chrome，详见各脚本头部注释）：`python3 -m http.server 10410 --bind 127.0.0.1`（在 `extension` 目录）+ 独立无头 Chrome 带 `--remote-debugging-port=10411 --user-data-dir=/tmp/pp-chrome-profile`（端口取自本机登记表 `~/.config/local-deploy/ports.yaml` 的 prompt-pinpoint 号段，不接用户正在用的浏览器），然后运行 `node tests/smoke-wireframe.cjs <ws-url>`（编辑器交互）、`node tests/smoke-intent.cjs <ws-url>`（意图包端到端）、`node tests/smoke-real.cjs <ws-url> [真实页面URL]`（真实页面抓取）。截图编辑与提示缩略图不需要本地服务：`node tests/smoke-editor.cjs <ws-url>`（画框 / 撤销 / 复制）、`node tests/smoke-feedback.cjs <ws-url>`（缩略图点击开编辑窗）。
 
 # 例子
 <img width="976" height="849" alt="image" src="https://github.com/user-attachments/assets/9965e7df-f44f-467e-a923-0fee7750361f" />

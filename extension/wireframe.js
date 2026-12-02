@@ -70,8 +70,18 @@
   /* ---------- 抓取与线框块（算法平移自原型 app.js） ---------- */
 
   function visible(el) {
-    const s = probe.contentDocument.defaultView.getComputedStyle(el)
-    return s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity) !== 0
+    // Walk up ancestor chain: if any ancestor has display:none / visibility:hidden / opacity:0,
+    // the element is effectively invisible even though its own computed style looks fine.
+    // (getComputedStyle does not reflect ancestor opacity multiplication.)
+    const win = probe.contentDocument.defaultView
+    const body = probe.contentDocument.body
+    for (let node = el; node && node !== body; node = node.parentElement) {
+      const s = win.getComputedStyle(node)
+      if (s.display === 'none' || s.visibility === 'hidden') return false
+      if (parseFloat(s.opacity) === 0) return false
+    }
+    // Also check the element's own style (the loop above already covers it as first iteration)
+    return true
   }
 
   function directText(el) {

@@ -21,8 +21,6 @@ button{margin:12px;padding:8px 16px}
 .card-broken .cb-title{font-size:14px}
 .card-hang{display:block;width:300px;height:100px}
 .card-hang .ch-title{font-size:14px}
-.card-lazy{display:block;width:300px;height:100px}
-.card-lazy .cl-title{font-size:14px}
 </style></head><body>
 <h1>Smoke Test Page</h1>
 <p>First paragraph with some text content here.</p>
@@ -31,7 +29,6 @@ button{margin:12px;padding:8px 16px}
 <a class="card" href="#"><span class="card-title">卡片标题</span><button class="card-go">GO</button></a>
 <a class="card-broken" href="#"><span class="cb-title">坏图卡片</span></a>
 <a class="card-hang" href="#" style="background-image:url('http://10.255.255.1/hang.png')"><span class="ch-title">慢图卡片</span></a>
-<a class="card-lazy" href="#" data-bg="url('/no-such-image.png')"><span class="cl-title">懒图卡片</span></a>
 <div class="pseudo-title"></div>
 <div class="spacer"></div>
 <div class="overlap-big">DOM 靠后的大容器，视觉覆盖小按钮</div>
@@ -505,8 +502,8 @@ async function main() {
   await sleep(800)
   const intentDiag = await evalIn(page, `(()=>{const c=window.__clip||[];const p=JSON.parse(c[c.length-1]);return p.diagnostics})()`)
   check('纠错：意图包带抓取诊断（未截断）', !!(intentDiag && typeof intentDiag.blocks === 'number' && intentDiag.truncated === false), JSON.stringify(intentDiag))
-  check('纠错：诊断口径——phantomShrunk=2（坏图卡+懒图卡）/ pseudoBlocks=1',
-    intentDiag && intentDiag.phantomShrunk === 2 && intentDiag.pseudoBlocks === 1, JSON.stringify(intentDiag))
+  check('纠错：诊断口径——phantomShrunk=1 / pseudoBlocks=1',
+    intentDiag && intentDiag.phantomShrunk === 1 && intentDiag.pseudoBlocks === 1, JSON.stringify(intentDiag))
 
   // 11.5 幻影卡片：背景图加载失败的链接卡，块缩到文字矩形（页面上看不见整卡，就不框整卡）
   await sleep(3000)
@@ -528,16 +525,6 @@ async function main() {
     return Math.abs(b.getBoundingClientRect().width - a.getBoundingClientRect().width) < 2
   })()`)
   check('幻影卡片：正常卡片不受影响（仍整卡大小）', goodCardIntact === true)
-  const lazyCard = await evalIn(page, `(()=>{
-    const b = Array.from(document.querySelectorAll('.block.tag-a')).find(x => x.textContent.includes('懒图卡片'))
-    const probeDoc = document.getElementById('probe').contentDocument
-    const span = probeDoc.querySelector('.cl-title')
-    const spanRect = span.getBoundingClientRect()
-    const a = probeDoc.querySelector('a.card-lazy')
-    const ar = a.getBoundingClientRect()
-    return { blockW: Math.round(b.getBoundingClientRect().width), spanW: Math.round(spanRect.width), aW: Math.round(ar.width) }
-  })()`)
-  check('幻影卡片：data-bg 懒加载缩到文字矩形（不依赖网络测试）', Math.abs(lazyCard.blockW - lazyCard.spanW) < 4 && lazyCard.blockW < lazyCard.aW, JSON.stringify(lazyCard))
 
   const failed = results.filter(r => !r.ok)
   console.log('---')

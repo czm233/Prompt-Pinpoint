@@ -317,16 +317,23 @@
     document.title = t('整页调整') + ' — ' + (snapshotMeta.title || snapshotMeta.url)
   }
 
-  // 视觉存在性检查：原子卡片若背景图根本没加载出来（页面上看不见这张卡），
-  // 整卡框就是"画了一个不存在的东西"——把块缩到文字矩形，只框真实可见的那行字
-  // 视觉存在性检查：原子卡片若背景图根本没加载出来（页面上看不见这张卡），
+  // 视觉存在性检查：原子卡片若背景图在 probe 里根本没渲染出来（页面上看不见这张卡），
   // 整卡框就是"画了一个不存在的东西"——把块缩到文字矩形，只框真实可见的那行字。
-  // 语义边界：只有 onerror（明确加载失败）才缩；超时=未知，保持整卡不动（慢网不误伤真实可见的卡）。
+  //
+  // 三类背景：
+  // (a) CSS background-image → 已经在 computed style 里 → 用 <img> 测试 URL 是否存活
+  //     存活=真实卡片保持整卡；失败=背景已死 → 缩块
+  // (b) data-bg / data-background 懒加载属性 → 依赖页面 JS 转成 CSS
+  //     probe iframe 不执行 JS → 永不渲染 → 直接缩块（不测试 URL，测了也没用）
+  // (c) 无任何背景 → 不属于幻影卡，保留整卡
+  //
   // 缩块落地时若用户已对该块做过操作，同步重写该块的历史矩形并保留用户平移——
   // 用户的拖拽不被静默回滚，意图包不产生伪造条目，redo 不会让幻影整卡框复活。
   async function adjustPhantomCards() {
     const win = probe.contentDocument.defaultView
     const tasks = []
+    const lazyShrink = []
+
     for (const info of elements) {
       if (!info.atomicCard || !info.trRect) continue
       const el = resolveEl(info.elPath)
@@ -337,7 +344,19 @@
         const m = bg && bg.match(/url\((['"]?)(.*?)\1\)/)
         if (m && m[2] && m[2] !== 'none') { url = m[2]; break }
       }
-      if (!url) continue
+      if (!url) {
+        // (b) 懒加载属性：probe 里永远不会渲染 → 直接缩，不等网络测试
+        let hasLazy = false
+        for (const d of [el, ...el.querySelectorAll('*')]) {
+          if ((d.getAttribute('data-bg') || d.getAttribute('data-background') || '').trim()) {
+            hasLazy = true; break
+          }
+        }
+        if (hasLazy) { lazyShrink.push(info); continue }
+        // (c) 无背景 → 保持整卡
+        continue
+      }
+      // (a) CSS background-image → 测试 URL
       tasks.push(new Promise((resolve) => {
         const img = probe.contentDocument.createElement('img')
         let done = false
@@ -348,14 +367,20 @@
         try { img.src = url } catch (e) { finish(false) }
       }))
     }
-    if (!tasks.length) return
-    const results = await Promise.all(tasks)
-    let shrunk = 0
-    for (const { info, ok } of results) {
-      if (ok) continue
-      shrinkPhantomCard(info)
-      shrunk++
+
+    // 懒加载背景卡片直接缩（无需异步等待网络测试）
+    let shrunk = lazyShrink.length
+    for (const info of lazyShrink) shrinkPhantomCard(info)
+
+    if (tasks.length) {
+      const results = await Promise.all(tasks)
+      for (const { info, ok } of results) {
+        if (ok) continue
+        shrinkPhantomCard(info)
+        shrunk++
+      }
     }
+
     if (shrunk) {
       captureDiag.phantomShrunk = shrunk
       history = history.slice(0, cursor + 1)

@@ -73,14 +73,27 @@
     // Walk up ancestor chain: if any ancestor has display:none / visibility:hidden / opacity:0,
     // the element is effectively invisible even though its own computed style looks fine.
     // (getComputedStyle does not reflect ancestor opacity multiplication.)
+    // Also check overflow:hidden / overflow:clip ancestors: if the element is completely
+    // outside the ancestor's visible rect, it's clipped → effectively invisible.
     const win = probe.contentDocument.defaultView
     const body = probe.contentDocument.body
+    const elRect = el.getBoundingClientRect()
     for (let node = el; node && node !== body; node = node.parentElement) {
       const s = win.getComputedStyle(node)
       if (s.display === 'none' || s.visibility === 'hidden') return false
       if (parseFloat(s.opacity) === 0) return false
+      // Ancestor overflow clipping (skip element itself — always "inside" itself)
+      if (node !== el) {
+        const ov = s.overflowX + s.overflowY
+        if (ov.includes('hidden') || ov.includes('clip')) {
+          const pRect = node.getBoundingClientRect()
+          if (elRect.right <= pRect.left || elRect.bottom <= pRect.top ||
+              elRect.left >= pRect.right || elRect.top >= pRect.bottom) {
+            return false
+          }
+        }
+      }
     }
-    // Also check the element's own style (the loop above already covers it as first iteration)
     return true
   }
 
